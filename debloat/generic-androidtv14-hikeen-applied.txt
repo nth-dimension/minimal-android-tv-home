@@ -27,3 +27,12 @@ com.hisilicon.miracast
   Play Store once, or it opens to a blank screen.
 com.dolphinos.tv.launcher
 - Dolphin launcher disabled 2026-11-08 so the boot hands over to FLauncher (FallbackHome covers boot). Undo: adb shell pm enable com.dolphinos.tv.launcher, then set-home-activity back to it.
+- Speaker volume curve (factory menu > Sound Setting > Sound Curve > Channel: Speaker), changed 2026-11-08 to make low
+  volume steps gradual (~3 dB per step instead of 10 dB). Android applies no curve on this TV's speaker (flat 0 dB table),
+  so the TV's own curve sets loudness per volume step. Only points 2-15 changed; values in dB, original -> new:
+    OSD 2  -30.000 -> -36    OSD 3  -20.000 -> -33    OSD 4  -15.000 -> -30
+    OSD 5  -10.875 -> -27    OSD 10  -5.750 -> -15    OSD 15  -1.625 -> -7
+  Unchanged: OSD 0 -54, OSD 1 -40, OSD 20 and up (-0.375 at 20 ... 13.75 at 100). Each Left/Right press is 0.125 dB.
+  To undo: pm enable com.hikeen.tv.factorymenu, open it (am start -n com.hikeen.tv.factorymenu/.app.FactoryMenuActivity),
+  Sound Setting > Sound Curve, set the values back, then disable the factory menu again. Its main page also has
+  Restore Settings and Fast Reset: never press Select there.
