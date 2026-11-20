@@ -12,12 +12,13 @@ enum class DeviceConnectionStatus {
 }
 
 enum class AqiLevel(val label: String, val colorRgb: Int, val description: String) {
+    // US EPA AQI categories and colours, as IQAir shows them.
     Good("Good", 0xFF10B981.toInt(), "Air quality is satisfactory"),
-    Moderate("Moderate", 0xFFF59E0B.toInt(), "Air quality is acceptable"),
-    UnhealthySensitive("Unhealthy (SG)", 0xFFF97316.toInt(), "Sensitive groups may experience health effects"),
+    Moderate("Moderate", 0xFFEAB308.toInt(), "Acceptable; a risk for unusually sensitive people"),
+    UnhealthySensitive("Unhealthy for sensitive groups", 0xFFF97316.toInt(), "Sensitive groups may experience health effects"),
     Unhealthy("Unhealthy", 0xFFEF4444.toInt(), "Everyone may begin to experience health effects"),
-    VeryUnhealthy("Very Unhealthy", 0xFF8B5CF6.toInt(), "Health alert: serious effects"),
-    Hazardous("Hazardous", 0xFFBE185D.toInt(), "Health warning of emergency conditions"),
+    VeryUnhealthy("Very unhealthy", 0xFF8B5CF6.toInt(), "Health alert: increased risk for everyone"),
+    Hazardous("Hazardous", 0xFF9F1239.toInt(), "Health warning of emergency conditions"),
     Unknown("Offline", 0xFF6B7280.toInt(), "No data");
 
     companion object {

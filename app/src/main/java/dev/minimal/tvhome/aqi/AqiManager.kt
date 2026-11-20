@@ -88,6 +88,9 @@ class AqiManager private constructor(private val context: Context) {
         scope.cancel()
     }
 
+    /** The settings as saved, read from storage rather than the in-memory copy, which may not have loaded yet. */
+    suspend fun savedSettings(): AqiSettings = prefs.aqiSettings.first()
+
     suspend fun updateSettings(newSettings: AqiSettings) {
         prefs.setAqiSettings(newSettings)
     }

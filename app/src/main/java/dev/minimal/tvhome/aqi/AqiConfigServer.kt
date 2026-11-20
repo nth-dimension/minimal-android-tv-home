@@ -178,7 +178,8 @@ class AqiConfigServer(
             val ip = req.optString("ip").trim()
             val serial = req.optString("serial").trim()
             val rawPwd = req.optString("password").trim()
-            val pt = req.optString("productType").trim().ifBlank { "438" }
+            val pt = req.optString("productType").trim()
+            val types = if (pt.isNotBlank()) listOf(pt) else DysonMqttClient.KNOWN_PRODUCT_TYPES
 
             if (ip.isEmpty() || serial.isEmpty()) {
                 return JSONObject().put("success", false).put("error", "IP and Serial number required")
@@ -187,6 +188,7 @@ class AqiConfigServer(
             val latch = CountDownLatch(1)
             var responseReading: AqiReading? = null
             var errorMsg: String? = null
+            var foundType: String? = null
 
             val asyncClient = MqttAsyncClient("tcp://$ip:1883", "test_${Random.nextInt(1000, 9999)}", MemoryPersistence())
             val pwd = DysonMqttClient.formatPassword(rawPwd)
@@ -198,18 +200,23 @@ class AqiConfigServer(
                 userName = serial
                 password = pwd.toCharArray()
                 mqttVersion = MqttConnectOptions.MQTT_VERSION_3_1_1
+                // Room for a subscribe and a request per known product type when auto-detecting (Paho defaults to 10).
+                maxInflight = 64
             }
 
             asyncClient.setCallback(object : MqttCallbackExtended {
                 override fun connectComplete(reconnect: Boolean, serverURI: String?) {
-                    runCatching {
-                        asyncClient.subscribe("#", 0)
-                        val timeStr = DateTimeFormatter.ISO_INSTANT.format(Instant.now())
-                        val payload = JSONObject().apply {
-                            put("msg", "REQUEST-PRODUCT-ENVIRONMENT-CURRENT-SENSOR-DATA")
-                            put("time", timeStr)
-                        }.toString().toByteArray(Charsets.UTF_8)
-                        asyncClient.publish("$pt/$serial/command", MqttMessage(payload))
+                    // Dyson's broker refuses wildcards, so subscribe to each candidate's exact topic.
+                    val timeStr = DateTimeFormatter.ISO_INSTANT.format(Instant.now())
+                    val payload = JSONObject().apply {
+                        put("msg", "REQUEST-PRODUCT-ENVIRONMENT-CURRENT-SENSOR-DATA")
+                        put("time", timeStr)
+                    }.toString().toByteArray(Charsets.UTF_8)
+                    for (t in types) {
+                        runCatching {
+                            asyncClient.subscribe("$t/$serial/status/current", 0)
+                            asyncClient.publish("$t/$serial/command", MqttMessage(payload))
+                        }
                     }
                 }
 
@@ -217,6 +224,7 @@ class AqiConfigServer(
                     val p = message?.payload?.let { String(it, Charsets.UTF_8) } ?: return
                     val parsed = DysonParser.parsePayload(p, "Test")
                     if (parsed != null && (parsed.aqi != null || parsed.pm25 != null)) {
+                        foundType = topic?.substringBefore('/')
                         responseReading = parsed
                         latch.countDown()
                     }
@@ -227,7 +235,7 @@ class AqiConfigServer(
             })
 
             asyncClient.connect(options).waitForCompletion(5000L)
-            latch.await(4000L, TimeUnit.MILLISECONDS)
+            latch.await(8000L, TimeUnit.MILLISECONDS)
             runCatching {
                 if (asyncClient.isConnected) asyncClient.disconnectForcibly(500L, 500L)
                 asyncClient.close()
@@ -240,12 +248,16 @@ class AqiConfigServer(
                     put("aqi", reading.aqi ?: -1)
                     put("pm25", reading.pm25 ?: -1.0)
                     put("tempC", reading.temperatureC ?: -1.0)
-                    put("message", "Connected successfully! Live AQI: ${reading.aqi ?: "OK"}, PM2.5: ${reading.pm25 ?: "--"} µg/m³")
+                    put("productType", foundType ?: pt)
+                    put("message", "Connected successfully! Live AQI: ${reading.aqi ?: "OK"}, PM2.5: ${reading.pm25 ?: "--"} µg/m³" +
+                        (foundType?.takeIf { pt.isBlank() }?.let { " (product type $it)" } ?: ""))
                 }
             } else {
                 JSONObject().apply {
-                    put("success", true)
-                    put("message", "Connected to Dyson local broker at $ip:1883! Sent initial poll.")
+                    put("success", false)
+                    put("error", "Logged in to $ip, but no sensor data arrived. " +
+                        if (pt.isBlank()) "No known product type answered; enter it from scripts/dyson_credentials.py."
+                        else "Check the product type ($pt).")
                 }
             }
         } catch (e: Exception) {
@@ -418,7 +430,13 @@ class AqiConfigServer(
           </div>
           <div class="field">
             <label>Password / Credentials</label>
-            <input type="password" id="d1_pwd" value="${d1.password}" placeholder="Wi-Fi sticker pwd or token">
+            <input type="password" id="d1_pwd" value="${d1.password}" placeholder="Local credential or Wi-Fi sticker pwd">
+          </div>
+        </div>
+        <div class="grid" style="margin-top: 10px;">
+          <div class="field">
+            <label>Product Type (MQTT topic)</label>
+            <input type="text" id="d1_pt" value="${d1.productType}" placeholder="e.g. 527K or 897; blank tries all">
           </div>
         </div>
         <button type="button" class="test-btn" onclick="testDevice(1)">Test Connection</button>
@@ -447,7 +465,13 @@ class AqiConfigServer(
           </div>
           <div class="field">
             <label>Password / Credentials</label>
-            <input type="password" id="d2_pwd" value="${d2.password}" placeholder="Wi-Fi sticker pwd or token">
+            <input type="password" id="d2_pwd" value="${d2.password}" placeholder="Local credential or Wi-Fi sticker pwd">
+          </div>
+        </div>
+        <div class="grid" style="margin-top: 10px;">
+          <div class="field">
+            <label>Product Type (MQTT topic)</label>
+            <input type="text" id="d2_pt" value="${d2.productType}" placeholder="e.g. 527K or 897; blank tries all">
           </div>
         </div>
         <button type="button" class="test-btn" onclick="testDevice(2)">Test Connection</button>
@@ -476,7 +500,13 @@ class AqiConfigServer(
           </div>
           <div class="field">
             <label>Password / Credentials</label>
-            <input type="password" id="d3_pwd" value="${d3.password}" placeholder="Wi-Fi sticker pwd or token">
+            <input type="password" id="d3_pwd" value="${d3.password}" placeholder="Local credential or Wi-Fi sticker pwd">
+          </div>
+        </div>
+        <div class="grid" style="margin-top: 10px;">
+          <div class="field">
+            <label>Product Type (MQTT topic)</label>
+            <input type="text" id="d3_pt" value="${d3.productType}" placeholder="e.g. 527K or 897; blank tries all">
           </div>
         </div>
         <button type="button" class="test-btn" onclick="testDevice(3)">Test Connection</button>
@@ -495,14 +525,17 @@ class AqiConfigServer(
       const ip = document.getElementById('d' + idx + '_ip').value.trim();
       const serial = document.getElementById('d' + idx + '_serial').value.trim();
       const pwd = document.getElementById('d' + idx + '_pwd').value.trim();
+      const productType = document.getElementById('d' + idx + '_pt').value.trim();
       try {
         const resp = await fetch('/api/test', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ip, serial, password: pwd })
+          body: JSON.stringify({ ip, serial, password: pwd, productType })
         });
         const data = await resp.json();
         if (data.success) {
+          const ptEl = document.getElementById('d' + idx + '_pt');
+          if (!ptEl.value.trim() && data.productType) ptEl.value = data.productType;
           resEl.textContent = '✓ ' + (data.message || 'Connected!');
           resEl.className = 'test-result success';
         } else {
@@ -524,14 +557,16 @@ class AqiConfigServer(
       const settings = {
         overlayEnabled: true,
         outdoorCity: document.getElementById('outdoorCity').value.trim(),
-        outdoorLat: 0.0,
-        outdoorLon: 0.0,
+        // Coordinates can only be set over adb or the API; keep them while the city label is unchanged.
+        outdoorLat: document.getElementById('outdoorCity').value.trim() === ${JSONObject.quote(settings.outdoorCity.trim())} ? ${settings.outdoorLat} : 0.0,
+        outdoorLon: document.getElementById('outdoorCity').value.trim() === ${JSONObject.quote(settings.outdoorCity.trim())} ? ${settings.outdoorLon} : 0.0,
         devices: [
           {
             name: document.getElementById('d1_name').value.trim() || 'Living Room',
             ip: document.getElementById('d1_ip').value.trim(),
             serial: document.getElementById('d1_serial').value.trim(),
             password: document.getElementById('d1_pwd').value.trim(),
+            productType: document.getElementById('d1_pt').value.trim(),
             enabled: true
           },
           {
@@ -539,6 +574,7 @@ class AqiConfigServer(
             ip: document.getElementById('d2_ip').value.trim(),
             serial: document.getElementById('d2_serial').value.trim(),
             password: document.getElementById('d2_pwd').value.trim(),
+            productType: document.getElementById('d2_pt').value.trim(),
             enabled: true
           },
           {
@@ -546,6 +582,7 @@ class AqiConfigServer(
             ip: document.getElementById('d3_ip').value.trim(),
             serial: document.getElementById('d3_serial').value.trim(),
             password: document.getElementById('d3_pwd').value.trim(),
+            productType: document.getElementById('d3_pt').value.trim(),
             enabled: true
           }
         ]

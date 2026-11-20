@@ -48,6 +48,7 @@ class DysonMqttClient(
     private var connectionJob: Job? = null
     private var isRunning = false
     private var triedRawPassword = false
+    @Volatile private var learnedProductType: String? = null
 
     fun start() {
         if (!config.isConfigured() || !config.enabled) {
@@ -122,6 +123,8 @@ class DysonMqttClient(
             userName = config.serial.trim()
             password = pwd.toCharArray()
             mqttVersion = MqttConnectOptions.MQTT_VERSION_3_1_1
+            // Room for a subscribe and a request per known product type when auto-detecting (Paho defaults to 10).
+            maxInflight = 64
         }
 
         asyncClient.setCallback(object : MqttCallbackExtended {
@@ -143,6 +146,9 @@ class DysonMqttClient(
 
             override fun messageArrived(topic: String?, message: MqttMessage?) {
                 val payload = message?.payload?.let { String(it, Charsets.UTF_8) } ?: return
+                if (learnedProductType == null && topic != null) {
+                    learnedProductType = topic.substringBefore('/').takeIf { it.isNotBlank() }
+                }
                 val parsed = DysonParser.parsePayload(payload, config.name.ifBlank { "Dyson" })
                 if (parsed != null) {
                     _reading.value = parsed.copy(
@@ -167,20 +173,17 @@ class DysonMqttClient(
         }
     }
 
+    /** The configured type, else the one a message arrived on, else every known type. */
+    private fun productTypesToTry(): List<String> =
+        config.productType.trim().ifBlank { learnedProductType ?: "" }
+            .let { if (it.isNotBlank()) listOf(it) else KNOWN_PRODUCT_TYPES }
+
+    // Dyson's broker refuses wildcard subscriptions (#, +/+/...), so subscribe to exact topics only.
     private fun subscribeToTopics(c: MqttAsyncClient) {
         val serial = config.serial.trim()
-        val pt = config.productType.trim()
-        val topics = mutableListOf<String>()
-        if (pt.isNotBlank()) {
-            topics.add("$pt/$serial/status/current")
-            topics.add("$pt/$serial/status/#")
-        }
-        topics.add("+/+/status/current")
-        topics.add("#")
-
-        for (t in topics) {
+        for (pt in productTypesToTry()) {
             runCatching {
-                c.subscribe(t, 0)?.waitForCompletion(2000L)
+                c.subscribe("$pt/$serial/status/current", 0)?.waitForCompletion(2000L)
             }
         }
     }
@@ -197,12 +200,7 @@ class DysonMqttClient(
 
     private fun requestSensorData(c: MqttAsyncClient) {
         val serial = config.serial.trim()
-        val configuredPt = config.productType.trim()
-        val targetTypes = if (configuredPt.isNotBlank()) {
-            listOf(configuredPt)
-        } else {
-            listOf("438", "527", "475", "358", "455", "664")
-        }
+        val targetTypes = productTypesToTry()
 
         val timeString = DateTimeFormatter.ISO_INSTANT.format(Instant.now())
         val envJson = JSONObject().apply {
@@ -239,6 +237,18 @@ class DysonMqttClient(
 
     companion object {
         private const val TAG = "DysonMqttClient"
+
+        /**
+         * MQTT topic prefixes, tried in turn when no product type is set. Newer machines add a
+         * variant letter (an HP07 can be 527K); 897 is the SP01 Purifier. The exact type is printed
+         * by scripts/dyson_credentials.py.
+         */
+        val KNOWN_PRODUCT_TYPES = listOf(
+            "438", "438E", "438K", "438M",
+            "527", "527E", "527K", "527M",
+            "358", "358E", "358K", "358M",
+            "455", "469", "475", "520", "664", "897",
+        )
 
         /**
          * Formats or hashes the password. Older models (Link series) use Base64(SHA-512(wifi_password)),

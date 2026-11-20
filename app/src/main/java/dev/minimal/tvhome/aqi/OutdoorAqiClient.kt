@@ -68,7 +68,7 @@ class OutdoorAqiClient {
             return@withContext null
         }
 
-        val urlString = "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=$targetLat&longitude=$targetLon&current=us_aqi,pm2_5,pm10"
+        val urlString = "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=$targetLat&longitude=$targetLon&current=pm2_5,pm10"
         val reading = queryOpenMeteo(urlString, resolvedCity ?: "Outdoors")
         if (reading != null) {
             lastReading = reading
@@ -91,11 +91,11 @@ class OutdoorAqiClient {
                 val root = JSONObject(jsonText)
                 val current = root.optJSONObject("current") ?: return null
 
-                val usAqi = if (current.has("us_aqi") && !current.isNull("us_aqi")) current.getInt("us_aqi") else null
                 val pm25 = if (current.has("pm2_5") && !current.isNull("pm2_5")) current.getDouble("pm2_5") else null
                 val pm10 = if (current.has("pm10") && !current.isNull("pm10")) current.getDouble("pm10") else null
 
-                val finalAqi = usAqi ?: pm25?.let { AqiCalculator.pm25ToAqi(it) }
+                // Same calculation as the indoor readings (US AQI, 2024 EPA bands) from the live PM values.
+                val finalAqi = AqiCalculator.aqi(pm25, pm10)
 
                 AqiReading(
                     sourceName = sourceName,

@@ -16,8 +16,9 @@ object DysonParser {
                 else -> root
             } ?: return null
 
-            val pm25 = parseDouble(data, "pm25") ?: parseDouble(data, "p25r")
-            val pm10 = parseDouble(data, "pm10") ?: parseDouble(data, "p10r")
+            // p25r/p10r are what the MyDyson app shows; pm25/pm10 are a separate, smoothed series.
+            val pm25 = parseDouble(data, "p25r") ?: parseDouble(data, "pm25")
+            val pm10 = parseDouble(data, "p10r") ?: parseDouble(data, "pm10")
             val pact = parseInt(data, "pact")
 
             // "tact" is temperature in decikelvins: 2982 -> 298.2K -> 25.05 C
@@ -29,13 +30,7 @@ object DysonParser {
 
             val voc = parseInt(data, "va10") ?: parseInt(data, "vact")
 
-            val aqi = when {
-                pm25 != null && pm10 != null -> maxOf(AqiCalculator.pm25ToAqi(pm25), AqiCalculator.pm10ToAqi(pm10))
-                pm25 != null -> AqiCalculator.pm25ToAqi(pm25)
-                pm10 != null -> AqiCalculator.pm10ToAqi(pm10)
-                pact != null -> AqiCalculator.pactToAqi(pact)
-                else -> null
-            }
+            val aqi = AqiCalculator.aqi(pm25, pm10) ?: pact?.let { AqiCalculator.pactToAqi(it) }
 
             if (aqi != null || pm25 != null || tempC != null || humidity != null) {
                 return AqiReading(

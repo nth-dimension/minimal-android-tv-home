@@ -24,14 +24,13 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.util.Locale
 
 /**
  * Screensaver overlay view showing real-time Air Quality Index (AQI) from 3 indoor
  * Dyson purifiers and outdoor air quality.
  *
- * Designed with translucent glassmorphic pills, standard EPA color coding,
- * and OLED burn-in micro-drift protection.
+ * A single slim pill: per source a dot in the EPA colour, the name and the AQI,
+ * with OLED burn-in micro-drift.
  */
 class AqiOverlayView(context: Context) : FrameLayout(context) {
 
@@ -45,12 +44,12 @@ class AqiOverlayView(context: Context) : FrameLayout(context) {
         gravity = Gravity.CENTER_VERTICAL
         val bg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(16).toFloat()
-            setColor(0x880C1017.toInt())
-            setStroke(dp(1), 0x28FFFFFF.toInt())
+            cornerRadius = dp(14).toFloat()
+            setColor(0x730C1017)
+            setStroke(dp(1), 0x1FFFFFFF)
         }
         background = bg
-        setPadding(dp(14), dp(8), dp(14), dp(8))
+        setPadding(dp(12), dp(7), dp(12), dp(7))
     }
 
     init {
@@ -90,98 +89,52 @@ class AqiOverlayView(context: Context) : FrameLayout(context) {
         container.removeAllViews()
 
         for (i in readings.indices) {
-            val r = readings[i]
-            val card = createReadingCard(r)
-            container.addView(card)
-
-            // Add divider between items
-            if (i < readings.size - 1) {
-                val divider = View(context).apply {
-                    setBackgroundColor(0x20FFFFFF.toInt())
-                }
-                val divLp = LinearLayout.LayoutParams(dp(1), dp(34)).apply {
-                    setMargins(dp(10), 0, dp(10), 0)
-                    gravity = Gravity.CENTER_VERTICAL
-                }
-                container.addView(divider, divLp)
+            if (i > 0) {
+                val divider = View(context).apply { setBackgroundColor(0x26FFFFFF) }
+                container.addView(divider, LinearLayout.LayoutParams(dp(1), dp(12)).apply {
+                    setMargins(dp(9), 0, dp(9), 0)
+                })
             }
+            container.addView(createReadingChip(readings[i]))
         }
     }
 
-    private fun createReadingCard(reading: AqiReading): View {
-        val col = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(4), dp(2), dp(4), dp(2))
-            minimumWidth = dp(92)
-        }
-
-        // Header: dot + source name
-        val header = LinearLayout(context).apply {
+    /** One compact chip: a dot in the AQI colour, the source name, then the AQI. */
+    private fun createReadingChip(reading: AqiReading): View {
+        val live = reading.status == DeviceConnectionStatus.Connected && reading.aqi != null
+        val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
 
         val dot = View(context).apply {
-            val d = GradientDrawable().apply {
+            background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(reading.level.colorRgb)
+                setColor(if (live) reading.level.colorRgb else 0x66FFFFFF)
             }
-            background = d
         }
-        header.addView(dot, LinearLayout.LayoutParams(dp(7), dp(7)))
+        row.addView(dot, LinearLayout.LayoutParams(dp(6), dp(6)).apply { setMargins(0, 0, dp(6), 0) })
 
-        val title = TextView(context).apply {
-            text = reading.sourceName.uppercase(Locale.getDefault())
-            setTextColor(0xCCFFFFFF.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-            typeface = Typeface.DEFAULT_BOLD
-            letterSpacing = 0.05f
-            val lp = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
-                setMargins(dp(5), 0, 0, 0)
-            }
-            layoutParams = lp
-        }
-        header.addView(title)
-        col.addView(header)
-
-        // Middle: AQI large number
-        val aqiText = TextView(context).apply {
-            text = if (reading.status == DeviceConnectionStatus.Connected && reading.aqi != null) {
-                "${reading.aqi}"
-            } else if (reading.status == DeviceConnectionStatus.Connecting) {
-                "…"
-            } else {
-                "--"
-            }
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 30f)
-            typeface = Typeface.DEFAULT_BOLD
-            setShadowLayer(8f, 0f, 2f, 0x99000000.toInt())
+        row.addView(TextView(context).apply {
+            text = reading.sourceName
+            setTextColor(0xB3FFFFFF.toInt())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             includeFontPadding = false
-        }
-        col.addView(aqiText)
+        })
 
-        // Subtitle: Status / PM2.5 / Temperature
-        val subText = TextView(context).apply {
+        row.addView(TextView(context).apply {
             text = when {
-                reading.status == DeviceConnectionStatus.Connected && reading.aqi != null -> {
-                    val parts = mutableListOf(reading.level.label)
-                    reading.pm25?.let { parts.add("${it.toInt()}µg") }
-                    reading.temperatureC?.let { parts.add("${it.toInt()}°C") }
-                    parts.joinToString(" • ")
-                }
-                reading.status == DeviceConnectionStatus.Connecting -> "Connecting"
-                reading.status == DeviceConnectionStatus.NotConfigured -> "Unconfigured"
-                else -> "Offline"
+                live -> "${reading.aqi}"
+                reading.status == DeviceConnectionStatus.Connecting -> "…"
+                else -> "--"
             }
-            setTextColor(if (reading.status == DeviceConnectionStatus.Connected) reading.level.colorRgb else 0x88FFFFFF.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-            setShadowLayer(4f, 0f, 1f, 0x88000000.toInt())
-        }
-        col.addView(subText)
+            setTextColor(if (live) Color.WHITE else 0x88FFFFFF.toInt())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.DEFAULT_BOLD
+            includeFontPadding = false
+        }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { setMargins(dp(5), 0, 0, 0) })
 
-        return col
+        return row
     }
 
     /**

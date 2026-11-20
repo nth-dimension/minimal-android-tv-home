@@ -15,7 +15,10 @@ import kotlinx.coroutines.launch
  *   --es outdoor_city "Seattle" \
  *   --es dyson1 "Living Room,192.168.1.101,NN2-US-KKA1234A,password" \
  *   --es dyson2 "Bedroom,192.168.1.102,VS8-US-KKB5678B,password" \
- *   --es dyson3 "Office,192.168.1.103,PH04-US-KKC9012C,password"
+ *   --es dyson3 "Office,192.168.1.103,PH04-US-KKC9012C,password,358E"
+ *
+ * Each dysonN is "name,ip,serial,password[,productType]". Extras left out keep their saved values.
+ * The receiver requires android.permission.DUMP, which adb's shell holds and ordinary apps can't get.
  */
 class AqiBroadcastReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -33,7 +36,8 @@ class AqiBroadcastReceiver : BroadcastReceiver() {
                     return@launch
                 }
 
-                val current = AqiSettings.defaultSettings()
+                // Start from what is saved, so setting one device keeps the others and the city.
+                val current = mgr.savedSettings()
                 val outdoorCity = intent.getStringExtra("outdoor_city") ?: current.outdoorCity
                 val enabled = intent.getBooleanExtra("overlay_enabled", current.overlayEnabled)
 

@@ -201,36 +201,45 @@ Some apps, such as JioHotstar, never publish Continue watching rows. For those, 
 
 ## Air Quality Overlay
 
-An overlay in the top-right corner of the screensaver displays live Air Quality Index (AQI) values from up to 3 Dyson purifiers on your home network alongside outdoor air quality. This lets you immediately check how your purifiers are performing across different rooms compared to outside.
+A slim pill in the top-right corner of the screensaver shows the live Air Quality Index from up to 3 Dyson purifiers on your home network and outdoors: a coloured dot, the room name and the AQI for each.
 
-- **Indoor Dysons**: The TV connects directly over your local Wi-Fi to each Dyson purifier's built-in local MQTT broker on port 1883 (`tcp://<dyson-ip>:1883`). Continuous monitoring data (PM2.5, PM10, VOC, Temperature, and Humidity) is read directly from each device.
-- **EPA AQI Calculation**: Particulate readings are converted into standard US EPA AQI values (0–500) and color-coded (Green for Good, Yellow for Moderate, Orange for Sensitive Groups, Red for Unhealthy, Purple for Very Unhealthy, Maroon for Hazardous).
-- **Outdoor AQI**: Retrieved automatically via Open-Meteo's open Air Quality API using your city or auto-detected IP geolocation.
-- **OLED Protection**: Subtle micro-drift shifts the overlay position every 2 minutes to protect against OLED burn-in.
+- **Indoor Dysons**: The TV connects over your Wi-Fi to each purifier's local MQTT broker (`tcp://<dyson-ip>:1883`) and reads PM2.5 and PM10 (`p25r`/`p10r`, the values the MyDyson app shows). Nothing goes through Dyson's cloud.
+- **AQI scale**: US EPA AQI (0–500) with the PM2.5 breakpoints revised in 2024, the scale IQAir and AQI.in show, taken from the worse of PM2.5 and PM10 and applied to the live reading. Dot colours follow the EPA categories: green Good, yellow Moderate, orange Unhealthy for sensitive groups, red Unhealthy, purple Very unhealthy, maroon Hazardous.
+- **Outdoor AQI**: PM2.5 and PM10 from Open-Meteo's air-quality model for your coordinates, a city name, or the TV's IP location, put through the same calculation. It's a model estimate, so expect it to differ from station-based apps.
+- **OLED protection**: The pill drifts by a few pixels every 2 minutes.
+
+### Dyson credentials
+
+Newer Dysons (HP07, TP07, SP01 and others) have no Wi-Fi password on the sticker; the MyDyson cloud gives each one a local MQTT password instead. Fetch it once, in a normal terminal, since it asks for your MyDyson password and the code Dyson emails you:
+
+```bash
+pip3 install requests cryptography
+python3 scripts/dyson_credentials.py --country IN
+```
+
+For each machine it prints the serial (the MQTT username), the password, and the **product type**, the MQTT topic prefix such as `527K` (HP07) or `897` (SP01). Dyson's broker refuses wildcard subscriptions, so the TV needs the exact product type; left blank, it tries every known one. Older Link machines use their sticker Wi-Fi password instead.
 
 ### Configuring Devices
 
-Entering IP addresses, serial numbers, and passwords with a TV remote is tedious. Minimal Home provides three simple ways to configure:
+1. **Web setup (recommended)**: Open `http://<tv-ip>:8080` on a phone or computer on the same Wi-Fi. The page runs whenever Minimal Home is open.
+   - Enter the outdoor city, or leave it blank to use the TV's IP location.
+   - For each Dyson enter the room name, IP, serial, password and product type.
+   - **Test Connection** logs in and waits for a live reading; with the product type blank it fills it in when one answers.
+   - **Save Configuration** applies it straight away.
 
-1. **Web Setup (Recommended)**:
-   Open `http://<tv-ip>:8080` in any browser on your phone or computer on the same Wi-Fi network.
-   - Enter your outdoor city (or leave blank to auto-detect).
-   - Enter each Dyson's room name, local IP, serial number (on the device sticker), and password (the Wi-Fi sticker password or cloud token).
-   - Click **Test Connection** to test the live connection to each purifier and verify sensor telemetry before saving.
-   - Click **Save Configuration** to update the TV immediately.
+   Each TV keeps its own copy, so set up every TV, or copy one TV's settings to another: `GET /api/config` from one and `POST` it to `/api/save` on the other.
 
-2. **In-app under Options**:
-   Open **Options** → **Air Quality Overlay** to toggle the overlay on/off, view connection status, and see your TV's setup URL. Use **Preview screensaver** to preview the overlay live on the TV.
+2. **In-app under Options**: **Air Quality Overlay** turns the overlay on or off and shows the setup URL. **Preview screensaver** shows it live.
 
-3. **ADB Command**:
+3. **ADB**: Each `dysonN` is `name,ip,serial,password[,productType]`. Extras you leave out keep their saved values.
    ```bash
-   adb shell am broadcast -a dev.minimal.tvhome.SET_AQI_CONFIG \
+   adb shell am broadcast -a dev.minimal.tvhome.SET_AQI_CONFIG -n dev.minimal.tvhome/.aqi.AqiBroadcastReceiver \
      --es outdoor_city "Seattle" \
-     --es dyson1 "Living Room,192.168.1.101,NN2-US-KKA1234A,password" \
-     --es dyson2 "Bedroom,192.168.1.102,VS8-US-KKB5678B,password" \
-     --es dyson3 "Office,192.168.1.103,PH04-US-KKC9012C,password"
+     --es dyson1 "Living Room,192.168.1.101,X4B-US-ABC1234A,<password>,527K"
    ```
-   Or push a JSON config file to `/sdcard/Download/dyson_config.json`.
+   The receiver only accepts broadcasts from adb's shell (it requires `android.permission.DUMP`), not from other apps. You can also push a whole settings JSON to `/sdcard/Download/dyson_config.json`.
+
+   For a place a city search won't find, such as a sector or suburb, set coordinates with `outdoorLat`/`outdoorLon` through `/api/save`. The web page keeps them as long as you don't change the city name.
 
 ## Known risks
 

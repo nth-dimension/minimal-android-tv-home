@@ -7,6 +7,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.lifecycle.lifecycleScope
+import dev.minimal.tvhome.aqi.AqiManager
 import dev.minimal.tvhome.data.HomeRedirectService
 import dev.minimal.tvhome.data.SleepTimer
 import dev.minimal.tvhome.data.WatchNextRepository
@@ -28,6 +29,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         SleepTimer.load(this)
+        // Starts the AQI setup page (http://<tv-ip>:8080) with Home, not only once the screensaver has run.
+        lifecycleScope.launch(Dispatchers.IO) { AqiManager.getInstance(applicationContext) }
         lifecycleScope.launch(Dispatchers.IO) { ImageLoader.installHttpCache(applicationContext) }
         setContent { HomeApp(viewModel, homePresses) }
         lifecycleScope.launch {
