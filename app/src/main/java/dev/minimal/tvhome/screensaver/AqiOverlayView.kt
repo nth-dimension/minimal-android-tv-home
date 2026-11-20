@@ -24,13 +24,14 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 /**
  * Screensaver overlay view showing real-time Air Quality Index (AQI) from 3 indoor
  * Dyson purifiers and outdoor air quality.
  *
- * A single slim pill: per source a dot in the EPA colour, the name and the AQI,
- * with OLED burn-in micro-drift.
+ * A compact pill with a column per source: name, PM2.5, PM10 and the overall AQI
+ * (dot in the EPA colour), with OLED burn-in micro-drift.
  */
 class AqiOverlayView(context: Context) : FrameLayout(context) {
 
@@ -41,7 +42,7 @@ class AqiOverlayView(context: Context) : FrameLayout(context) {
 
     private val container = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
+        gravity = Gravity.TOP
         val bg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(14).toFloat()
@@ -49,7 +50,7 @@ class AqiOverlayView(context: Context) : FrameLayout(context) {
             setStroke(dp(1), 0x1FFFFFFF)
         }
         background = bg
-        setPadding(dp(12), dp(7), dp(12), dp(7))
+        setPadding(dp(12), dp(8), dp(12), dp(8))
     }
 
     init {
@@ -91,49 +92,73 @@ class AqiOverlayView(context: Context) : FrameLayout(context) {
         for (i in readings.indices) {
             if (i > 0) {
                 val divider = View(context).apply { setBackgroundColor(0x26FFFFFF) }
-                container.addView(divider, LinearLayout.LayoutParams(dp(1), dp(12)).apply {
-                    setMargins(dp(9), 0, dp(9), 0)
+                container.addView(divider, LinearLayout.LayoutParams(dp(1), LinearLayout.LayoutParams.MATCH_PARENT).apply {
+                    setMargins(dp(10), dp(2), dp(10), dp(2))
                 })
             }
-            container.addView(createReadingChip(readings[i]))
+            container.addView(createReadingColumn(readings[i]))
         }
     }
 
-    /** One compact chip: a dot in the AQI colour, the source name, then the AQI. */
-    private fun createReadingChip(reading: AqiReading): View {
+    /** One column per source, stacked: name, PM2.5, PM10, then the overall AQI with its colour dot. */
+    private fun createReadingColumn(reading: AqiReading): View {
         val live = reading.status == DeviceConnectionStatus.Connected && reading.aqi != null
+        val col = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            minimumWidth = dp(84)
+        }
+
+        col.addView(TextView(context).apply {
+            text = reading.sourceName
+            setTextColor(0xE6FFFFFF.toInt())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.DEFAULT_BOLD
+            includeFontPadding = false
+            maxLines = 1
+        }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { setMargins(0, 0, 0, dp(3)) })
+
+        fun value(v: Double?) = if (live && v != null) "${v.roundToInt()}" else "--"
+        col.addView(metricRow("PM2.5", value(reading.pm25), 10f, false))
+        col.addView(metricRow("PM10", value(reading.pm10), 10f, false))
+
+        val aqiText = when {
+            live -> "${reading.aqi}"
+            reading.status == DeviceConnectionStatus.Connecting -> "…"
+            else -> "--"
+        }
+        col.addView(metricRow("AQI", aqiText, 13f, true, if (live) reading.level.colorRgb else 0x66FFFFFF),
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, dp(2), 0, 0) })
+
+        return col
+    }
+
+    /** A label on the left and its value on the right; the AQI row gets a dot in the AQI colour. */
+    private fun metricRow(label: String, value: String, valueSp: Float, bold: Boolean, dotColor: Int? = null): View {
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-
-        val dot = View(context).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(if (live) reading.level.colorRgb else 0x66FFFFFF)
-            }
+        if (dotColor != null) {
+            row.addView(View(context).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(dotColor)
+                }
+            }, LinearLayout.LayoutParams(dp(6), dp(6)).apply { setMargins(0, 0, dp(4), 0) })
         }
-        row.addView(dot, LinearLayout.LayoutParams(dp(6), dp(6)).apply { setMargins(0, 0, dp(6), 0) })
-
         row.addView(TextView(context).apply {
-            text = reading.sourceName
-            setTextColor(0xB3FFFFFF.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            text = label
+            setTextColor(0x99FFFFFF.toInt())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
             includeFontPadding = false
-        })
-
+        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         row.addView(TextView(context).apply {
-            text = when {
-                live -> "${reading.aqi}"
-                reading.status == DeviceConnectionStatus.Connecting -> "…"
-                else -> "--"
-            }
-            setTextColor(if (live) Color.WHITE else 0x88FFFFFF.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            typeface = Typeface.DEFAULT_BOLD
+            text = value
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, valueSp)
+            if (bold) typeface = Typeface.DEFAULT_BOLD
             includeFontPadding = false
-        }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { setMargins(dp(5), 0, 0, 0) })
-
+        }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { setMargins(dp(8), 0, 0, 0) })
         return row
     }
 

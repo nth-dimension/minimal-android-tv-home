@@ -201,7 +201,7 @@ Some apps, such as JioHotstar, never publish Continue watching rows. For those, 
 
 ## Air Quality Overlay
 
-A slim pill in the top-right corner of the screensaver shows the live Air Quality Index from up to 3 Dyson purifiers on your home network and outdoors: a coloured dot, the room name and the AQI for each.
+A compact pill in the top-right corner of the screensaver shows live air quality from up to 3 Dyson purifiers on your home network and outdoors. Each source gets a column: its name, PM2.5 and PM10 in µg/m³, and the overall AQI with a dot in the AQI colour. Dysons are polled every 60 seconds; outdoor data is fetched every 15 minutes and changes hourly.
 
 - **Indoor Dysons**: The TV connects over your Wi-Fi to each purifier's local MQTT broker (`tcp://<dyson-ip>:1883`) and reads PM2.5 and PM10 (`p25r`/`p10r`, the values the MyDyson app shows). Nothing goes through Dyson's cloud.
 - **AQI scale**: US EPA AQI (0–500) with the PM2.5 breakpoints revised in 2024, the scale IQAir and AQI.in show, taken from the worse of PM2.5 and PM10 and applied to the live reading. Dot colours follow the EPA categories: green Good, yellow Moderate, orange Unhealthy for sensitive groups, red Unhealthy, purple Very unhealthy, maroon Hazardous.
