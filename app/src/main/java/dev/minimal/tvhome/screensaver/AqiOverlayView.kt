@@ -4,7 +4,6 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.os.SystemClock
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -12,7 +11,6 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
-import dev.minimal.tvhome.aqi.AqiLevel
 import dev.minimal.tvhome.aqi.AqiManager
 import dev.minimal.tvhome.aqi.AqiReading
 import dev.minimal.tvhome.aqi.DeviceConnectionStatus
@@ -27,11 +25,13 @@ import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /**
- * Screensaver overlay view showing real-time Air Quality Index (AQI) from 3 indoor
- * Dyson purifiers and outdoor air quality.
+ * Screensaver overlay: a compact card showing one air-quality source at a time (each Dyson,
+ * then outdoors), moving to the next every [ROTATE_MS]. The card stacks the name, PM2.5,
+ * PM10 and the overall AQI with a dot in the EPA colour, as shadowed text with no box behind
+ * it. Drifts slightly against OLED burn-in.
  *
- * A compact pill with a column per source: name, PM2.5, PM10 and the overall AQI
- * (dot in the EPA colour), with OLED burn-in micro-drift.
+ * Also feeds [climateLine], indoor and outdoor temperature and humidity, which the
+ * screensaver places under its clock.
  */
 class AqiOverlayView(context: Context) : FrameLayout(context) {
 
@@ -39,32 +39,37 @@ class AqiOverlayView(context: Context) : FrameLayout(context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var observeJob: Job? = null
     private var driftJob: Job? = null
+    private var rotateJob: Job? = null
+
+    private var readings: List<AqiReading> = emptyList()
+
+    /**
+     * For under the clock: an Indoor and an Outdoor column, each a label over "27°C · 45%".
+     * Hidden until there's data.
+     */
+    val climateLine = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        visibility = View.GONE
+    }
+    private var index = 0
 
     private val container = LinearLayout(context).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.TOP
-        val bg = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(14).toFloat()
-            setColor(0x730C1017)
-            setStroke(dp(1), 0x1FFFFFFF)
-        }
-        background = bg
-        setPadding(dp(12), dp(8), dp(12), dp(8))
+        // No box: plain text with a shadow, like the clock, so it reads on any photo.
+        orientation = LinearLayout.VERTICAL
+        minimumWidth = dp(112)
     }
 
     init {
-        addView(container, LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        addView(container, LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.END))
     }
 
     fun start() {
         aqiManager.start()
         startDrift()
+        startRotation()
         if (observeJob?.isActive == true) return
         observeJob = scope.launch {
-            aqiManager.readings.collect { readings ->
-                updateReadings(readings)
-            }
+            aqiManager.readings.collect { updateReadings(it) }
         }
     }
 
@@ -73,6 +78,8 @@ class AqiOverlayView(context: Context) : FrameLayout(context) {
         observeJob = null
         driftJob?.cancel()
         driftJob = null
+        rotateJob?.cancel()
+        rotateJob = null
         aqiManager.stop()
     }
 
@@ -81,76 +88,123 @@ class AqiOverlayView(context: Context) : FrameLayout(context) {
         scope.cancel()
     }
 
-    private fun updateReadings(readings: List<AqiReading>) {
+    private fun updateReadings(newReadings: List<AqiReading>) {
+        readings = newReadings
+        updateClimateLine()
         if (readings.isEmpty()) {
             visibility = View.GONE
             return
         }
         visibility = View.VISIBLE
-        container.removeAllViews()
+        if (index >= readings.size) index = 0
+        render()
+    }
 
-        for (i in readings.indices) {
-            if (i > 0) {
-                val divider = View(context).apply { setBackgroundColor(0x26FFFFFF) }
-                container.addView(divider, LinearLayout.LayoutParams(dp(1), LinearLayout.LayoutParams.MATCH_PARENT).apply {
-                    setMargins(dp(10), dp(2), dp(10), dp(2))
-                })
+    /** Indoor: the Dysons that report it (averaged if several). Outdoor: IQAir, else Open-Meteo. */
+    private fun updateClimateLine() {
+        val live = readings.filter { it.status == DeviceConnectionStatus.Connected }
+        val indoor = live.filter { !it.outdoor }
+        val outdoor = live.filter { it.outdoor }
+        val columns = listOfNotNull(
+            climate("Indoor", indoor.mapNotNull { it.temperatureC }, indoor.mapNotNull { it.humidityPercent }),
+            climate("Outdoor", outdoor.mapNotNull { it.temperatureC }, outdoor.mapNotNull { it.humidityPercent }),
+        )
+        climateLine.removeAllViews()
+        columns.forEachIndexed { i, (label, value) ->
+            val column = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(shadowed(label, 13f, 0xB3FFFFFF.toInt()))
+                addView(shadowed(value, 20f, Color.WHITE))
             }
-            container.addView(createReadingColumn(readings[i]))
+            climateLine.addView(column, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+                if (i > 0) setMargins(dp(40), 0, 0, 0)
+            })
+        }
+        climateLine.visibility = if (columns.isEmpty()) View.GONE else View.VISIBLE
+    }
+
+    /** ("Indoor", "27°C · 45%"), or null when the source has neither value. */
+    private fun climate(label: String, temps: List<Double>, humidities: List<Int>): Pair<String, String>? {
+        val values = listOfNotNull(
+            temps.takeIf { it.isNotEmpty() }?.let { "${it.average().roundToInt()}°C" },
+            humidities.takeIf { it.isNotEmpty() }?.let { "${it.average().roundToInt()}%" },
+        )
+        return if (values.isEmpty()) null else label to values.joinToString(" · ")
+    }
+
+    private fun shadowed(text: String, sp: Float, color: Int) = TextView(context).apply {
+        this.text = text
+        setTextColor(color)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, sp)
+        setShadowLayer(8f, 0f, 2f, 0x99000000.toInt())
+        includeFontPadding = false
+        setPadding(0, 0, 0, dp(3))
+    }
+
+    private fun startRotation() {
+        rotateJob?.cancel()
+        rotateJob = scope.launch {
+            while (isActive) {
+                delay(ROTATE_MS)
+                if (readings.size < 2) continue
+                container.animate().alpha(0f).setDuration(FADE_MS).withEndAction {
+                    index = (index + 1) % readings.size.coerceAtLeast(1)
+                    render()
+                    container.animate().alpha(1f).setDuration(FADE_MS).start()
+                }.start()
+            }
         }
     }
 
-    /** One column per source, stacked: name, PM2.5, PM10, then the overall AQI with its colour dot. */
-    private fun createReadingColumn(reading: AqiReading): View {
+    /** Redraws the card for the current source; readings refresh every 2 s without moving on. */
+    private fun render() {
+        val reading = readings.getOrNull(index) ?: return
         val live = reading.status == DeviceConnectionStatus.Connected && reading.aqi != null
-        val col = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            minimumWidth = dp(84)
-        }
+        container.removeAllViews()
 
-        col.addView(TextView(context).apply {
+        container.addView(TextView(context).apply {
             text = reading.sourceName
-            setTextColor(0xE6FFFFFF.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             typeface = Typeface.DEFAULT_BOLD
             includeFontPadding = false
             maxLines = 1
-        }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { setMargins(0, 0, 0, dp(3)) })
+            shadow()
+        }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { setMargins(0, 0, 0, dp(4)) })
 
+        // The same rows for every source, so the card keeps its shape; "--" where a source has no
+        // value (IQAir's free plan gives no PM concentrations).
         fun value(v: Double?) = if (live && v != null) "${v.roundToInt()}" else "--"
-        col.addView(metricRow("PM2.5", value(reading.pm25), 10f, false))
-        col.addView(metricRow("PM10", value(reading.pm10), 10f, false))
+        container.addView(metricRow("PM2.5", value(reading.pm25)))
+        container.addView(metricRow("PM10", value(reading.pm10)))
 
         val aqiText = when {
             live -> "${reading.aqi}"
             reading.status == DeviceConnectionStatus.Connecting -> "…"
             else -> "--"
         }
-        col.addView(metricRow("AQI", aqiText, 13f, true, if (live) reading.level.colorRgb else 0x66FFFFFF),
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, dp(2), 0, 0) })
-
-        return col
+        container.addView(
+            metricRow("AQI", aqiText, valueSp = 15f, bold = true, dotColor = if (live) reading.level.colorRgb else 0x66FFFFFF),
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, dp(3), 0, 0) }
+        )
     }
 
-    /** A label on the left and its value on the right; the AQI row gets a dot in the AQI colour. */
-    private fun metricRow(label: String, value: String, valueSp: Float, bold: Boolean, dotColor: Int? = null): View {
+    /** A label on the left and its value on the right; the AQI row leads with a dot in the AQI colour. */
+    private fun metricRow(label: String, value: String, valueSp: Float = 11f, bold: Boolean = false, dotColor: Int? = null): View {
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(1), 0, dp(1))
         }
         if (dotColor != null) {
-            row.addView(View(context).apply {
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(dotColor)
-                }
-            }, LinearLayout.LayoutParams(dp(6), dp(6)).apply { setMargins(0, 0, dp(4), 0) })
+            row.addView(dot(dotColor, 6), LinearLayout.LayoutParams(dp(6), dp(6)).apply { setMargins(0, 0, dp(5), 0) })
         }
         row.addView(TextView(context).apply {
             text = label
-            setTextColor(0x99FFFFFF.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            setTextColor(0xCCFFFFFF.toInt())
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             includeFontPadding = false
+            shadow()
         }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         row.addView(TextView(context).apply {
             text = value
@@ -158,12 +212,24 @@ class AqiOverlayView(context: Context) : FrameLayout(context) {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, valueSp)
             if (bold) typeface = Typeface.DEFAULT_BOLD
             includeFontPadding = false
-        }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { setMargins(dp(8), 0, 0, 0) })
+            shadow()
+        }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { setMargins(dp(12), 0, 0, 0) })
         return row
     }
 
+    /** The clock's shadow, so text holds up on bright photos without a box behind it. */
+    private fun TextView.shadow() = setShadowLayer(8f, 0f, 2f, 0xB3000000.toInt())
+
+    private fun dot(color: Int, sizeDp: Int) = View(context).apply {
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(color)
+            setSize(dp(sizeDp), dp(sizeDp))
+        }
+    }
+
     /**
-     * Subtle micro-drift (+/- 4dp) every few minutes to eliminate OLED static burn-in risk.
+     * Subtle micro-drift (+/- 3dp) every few minutes to eliminate OLED static burn-in risk.
      */
     private fun startDrift() {
         driftJob?.cancel()
@@ -194,4 +260,9 @@ class AqiOverlayView(context: Context) : FrameLayout(context) {
     }
 
     private fun dp(v: Int) = (v * context.resources.displayMetrics.density).toInt()
+
+    companion object {
+        private const val ROTATE_MS = 15_000L
+        private const val FADE_MS = 250L
+    }
 }

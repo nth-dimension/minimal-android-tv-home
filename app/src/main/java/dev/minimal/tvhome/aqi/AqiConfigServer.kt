@@ -404,7 +404,12 @@ class AqiConfigServer(
         <div class="field">
           <label for="outdoorCity">City Name or Region</label>
           <input type="text" id="outdoorCity" value="${settings.outdoorCity}" placeholder="e.g. Seattle, Bengaluru, London">
-          <div class="hint">Air quality data is fetched automatically via Open-Meteo. Leave blank to auto-detect from TV's IP.</div>
+          <div class="hint">Used to find your location. Leave blank to auto-detect from the TV's IP.</div>
+        </div>
+        <div class="field" style="margin-top: 10px;">
+          <label for="iqairKey">IQAir API Key (optional)</label>
+          <input type="text" id="iqairKey" value="${settings.iqairApiKey}" placeholder="Free Community key from iqair.com" autocomplete="off">
+          <div class="hint">With a key, outdoor AQI, temperature and humidity come from IQAir's nearest city. Without one, from Open-Meteo's model.</div>
         </div>
       </div>
 
@@ -560,6 +565,7 @@ class AqiConfigServer(
         // Coordinates can only be set over adb or the API; keep them while the city label is unchanged.
         outdoorLat: document.getElementById('outdoorCity').value.trim() === ${JSONObject.quote(settings.outdoorCity.trim())} ? ${settings.outdoorLat} : 0.0,
         outdoorLon: document.getElementById('outdoorCity').value.trim() === ${JSONObject.quote(settings.outdoorCity.trim())} ? ${settings.outdoorLon} : 0.0,
+        iqairApiKey: document.getElementById('iqairKey').value.trim(),
         devices: [
           {
             name: document.getElementById('d1_name').value.trim() || 'Living Room',

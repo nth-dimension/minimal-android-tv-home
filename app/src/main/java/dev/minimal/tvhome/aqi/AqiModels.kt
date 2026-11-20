@@ -75,6 +75,8 @@ data class AqiSettings(
     val outdoorCity: String = "",
     val outdoorLat: Double = 0.0,
     val outdoorLon: Double = 0.0,
+    /** Optional free IQAir key; with it, outdoor AQI comes from IQAir's nearest city. */
+    val iqairApiKey: String = "",
     val devices: List<DysonDeviceConfig> = defaultDevices()
 ) {
     fun toJson(): String {
@@ -83,6 +85,7 @@ data class AqiSettings(
         root.put("outdoorCity", outdoorCity)
         root.put("outdoorLat", outdoorLat)
         root.put("outdoorLon", outdoorLon)
+        root.put("iqairApiKey", iqairApiKey)
         val array = JSONArray()
         devices.forEach { array.put(it.toJson()) }
         root.put("devices", array)
@@ -117,6 +120,7 @@ data class AqiSettings(
                     outdoorCity = root.optString("outdoorCity", ""),
                     outdoorLat = root.optDouble("outdoorLat", 0.0),
                     outdoorLon = root.optDouble("outdoorLon", 0.0),
+                    iqairApiKey = root.optString("iqairApiKey", "").trim(),
                     devices = devicesList
                 )
             } catch (e: Exception) {
@@ -144,7 +148,8 @@ data class AqiReading(
     val humidityPercent: Int? = null,
     val updatedAt: Long = System.currentTimeMillis(),
     val status: DeviceConnectionStatus = DeviceConnectionStatus.Disconnected,
-    val statusDetail: String = ""
+    val statusDetail: String = "",
+    val outdoor: Boolean = false
 ) {
     val level: AqiLevel get() = if (status == DeviceConnectionStatus.Connected) AqiLevel.fromAqi(aqi) else AqiLevel.Unknown
 }

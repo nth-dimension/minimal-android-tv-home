@@ -122,7 +122,8 @@ class AqiManager private constructor(private val context: Context) {
                 outdoorClient.fetch(
                     city = currentSettings.outdoorCity,
                     lat = currentSettings.outdoorLat,
-                    lon = currentSettings.outdoorLon
+                    lon = currentSettings.outdoorLon,
+                    iqairApiKey = currentSettings.iqairApiKey
                 )
                 combineReadings()
                 delay(15 * 60 * 1000L)
@@ -150,7 +151,8 @@ class AqiManager private constructor(private val context: Context) {
         val outdoor = outdoorClient.fetch(
             city = currentSettings.outdoorCity,
             lat = currentSettings.outdoorLat,
-            lon = currentSettings.outdoorLon
+            lon = currentSettings.outdoorLon,
+            iqairApiKey = currentSettings.iqairApiKey
         )
         if (outdoor != null) {
             list.add(outdoor)
@@ -160,7 +162,8 @@ class AqiManager private constructor(private val context: Context) {
                     sourceName = currentSettings.outdoorCity.ifBlank { "Outdoors" },
                     aqi = null,
                     status = DeviceConnectionStatus.Connecting,
-                    statusDetail = "Loading outdoor AQI…"
+                    statusDetail = "Loading outdoor AQI…",
+                    outdoor = true
                 )
             )
         }

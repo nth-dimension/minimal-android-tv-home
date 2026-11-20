@@ -11,6 +11,7 @@ import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.ImageView
 import android.widget.TextClock
 import android.widget.TextView
@@ -66,7 +67,24 @@ class PhotoSlideshow(private val context: Context) {
             },
             FrameLayout.LayoutParams(MATCH_PARENT, dp(220), Gravity.BOTTOM),
         )
-        addView(clock, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM or Gravity.START).margins(dp(56), dp(40)))
+        // And a lighter fade at the top for the air-quality block, which has no box of its own.
+        addView(
+            View(context).apply {
+                background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0x66000000, 0x00000000))
+            },
+            FrameLayout.LayoutParams(MATCH_PARENT, dp(200), Gravity.TOP),
+        )
+        addView(
+            LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(clock)
+                // Indoor and outdoor temperature and humidity, under the clock.
+                addView(aqiOverlay.climateLine, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+                    setMargins(dp(4), 0, 0, 0)
+                })
+            },
+            FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM or Gravity.START).margins(dp(56), dp(40)),
+        )
         addView(credit, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM or Gravity.END).margins(dp(56), dp(52)))
         addView(
             aqiOverlay,
