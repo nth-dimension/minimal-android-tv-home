@@ -42,7 +42,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             // Personal sideload build: sign with the local debug key so no keystore setup is needed.
             signingConfig = signingConfigs.getByName("debug")
         }
@@ -69,6 +69,7 @@ dependencies {
     implementation(libs.androidx.compose.foundation)
     implementation(libs.androidx.tv.material)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.paho.mqtt)
 
     testImplementation(libs.junit)
     // Real org.json for JVM unit tests; the Android stub throws.

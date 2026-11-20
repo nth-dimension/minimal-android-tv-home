@@ -97,6 +97,7 @@ fun HomeApp(viewModel: HomeViewModel, homePresses: SharedFlow<Unit>) {
                         onPreviewScreensaver = {
                             runCatching { context.startActivity(Intent(context, ScreensaverPreviewActivity::class.java)) }
                         },
+                        onUpdateAqiSettings = viewModel::updateAqiSettings,
                     )
                 }
                 Screen.Diagnostics -> {

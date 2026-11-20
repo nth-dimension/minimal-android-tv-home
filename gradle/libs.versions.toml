@@ -11,6 +11,7 @@ coroutines = "1.11.0"
 junit = "4.13.2"
 json = "20240303"
 webkit = "1.18.0-rc01"
+pahoMqtt = "1.2.5"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -25,6 +26,7 @@ kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 androidx-webkit = { group = "androidx.webkit", name = "webkit", version.ref = "webkit" }
 json = { group = "org.json", name = "json", version.ref = "json" }
+paho-mqtt = { group = "org.eclipse.paho", name = "org.eclipse.paho.client.mqttv3", version.ref = "pahoMqtt" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

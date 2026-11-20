@@ -1,0 +1,582 @@
+package dev.minimal.tvhome.aqi
+
+import android.util.Log
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.eclipse.paho.client.mqttv3.IMqttDeliveryToken
+import org.eclipse.paho.client.mqttv3.MqttAsyncClient
+import org.eclipse.paho.client.mqttv3.MqttCallbackExtended
+import org.eclipse.paho.client.mqttv3.MqttConnectOptions
+import org.eclipse.paho.client.mqttv3.MqttMessage
+import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.io.OutputStream
+import java.net.ServerSocket
+import java.net.Socket
+import java.time.Instant
+import java.time.format.DateTimeFormatter
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.random.Random
+
+/**
+ * Lightweight local HTTP configuration server (running on port 8080 / 8088).
+ * Allows the user to comfortably configure the 3 Dyson devices and outdoor location
+ * from their phone or computer browser on the same home network.
+ */
+class AqiConfigServer(
+    private val getCurrentSettings: () -> AqiSettings,
+    private val saveSettings: suspend (AqiSettings) -> Unit,
+    private val getCurrentReadings: () -> List<AqiReading>,
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+) {
+    private var serverSocket: ServerSocket? = null
+    private var serverJob: Job? = null
+    var boundPort = 8080
+        private set
+
+    fun start() {
+        if (serverJob?.isActive == true) return
+        serverJob = scope.launch {
+            try {
+                // Try 8080, then 8088
+                serverSocket = runCatching { ServerSocket(8080) }.getOrElse { ServerSocket(8088) }
+                boundPort = serverSocket?.localPort ?: 8080
+                Log.i(TAG, "AQI Config Web Server listening on port $boundPort")
+
+                while (isActive) {
+                    val socket = try {
+                        serverSocket?.accept() ?: break
+                    } catch (e: Exception) {
+                        break
+                    }
+                    launch(Dispatchers.IO) {
+                        handleConnection(socket)
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Config server error: ${e.message}")
+            }
+        }
+    }
+
+    fun stop() {
+        serverJob?.cancel()
+        serverJob = null
+        try {
+            serverSocket?.close()
+        } catch (e: Exception) {
+            // Ignore
+        }
+        serverSocket = null
+    }
+
+    fun release() {
+        stop()
+        scope.cancel()
+    }
+
+    private suspend fun handleConnection(socket: Socket) = withContext(Dispatchers.IO) {
+        try {
+            socket.soTimeout = 8_000
+            val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
+            val output = socket.getOutputStream()
+
+            val requestLine = reader.readLine() ?: return@withContext
+            val parts = requestLine.split(" ")
+            if (parts.size < 2) return@withContext
+            val method = parts[0]
+            val path = parts[1]
+
+            // Parse headers
+            val headers = mutableMapOf<String, String>()
+            var contentLength = 0
+            while (true) {
+                val headerLine = reader.readLine() ?: break
+                if (headerLine.isEmpty()) break
+                val colon = headerLine.indexOf(':')
+                if (colon > 0) {
+                    val k = headerLine.substring(0, colon).trim().lowercase()
+                    val v = headerLine.substring(colon + 1).trim()
+                    headers[k] = v
+                    if (k == "content-length") {
+                        contentLength = v.toIntOrNull() ?: 0
+                    }
+                }
+            }
+
+            // Parse body if present
+            val body = if (contentLength > 0) {
+                val buf = CharArray(contentLength)
+                var read = 0
+                while (read < contentLength) {
+                    val r = reader.read(buf, read, contentLength - read)
+                    if (r < 0) break
+                    read += r
+                }
+                String(buf, 0, read)
+            } else ""
+
+            when {
+                method == "GET" && (path == "/" || path == "/index.html") -> {
+                    sendHtmlResponse(output, buildConfigHtml(getCurrentSettings()))
+                }
+                method == "GET" && path == "/api/config" -> {
+                    sendJsonResponse(output, 200, getCurrentSettings().toJson())
+                }
+                method == "GET" && path == "/api/status" -> {
+                    val readings = getCurrentReadings()
+                    val array = JSONArray()
+                    for (r in readings) {
+                        array.put(JSONObject().apply {
+                            put("name", r.sourceName)
+                            put("aqi", r.aqi ?: -1)
+                            put("pm25", r.pm25 ?: -1.0)
+                            put("tempC", r.temperatureC ?: -1.0)
+                            put("status", r.status.name)
+                            put("level", r.level.label)
+                        })
+                    }
+                    sendJsonResponse(output, 200, array.toString())
+                }
+                method == "POST" && path == "/api/save" -> {
+                    try {
+                        val newSettings = AqiSettings.fromJson(body)
+                        saveSettings(newSettings)
+                        sendJsonResponse(output, 200, JSONObject().put("status", "ok").toString())
+                    } catch (e: Exception) {
+                        sendJsonResponse(output, 400, JSONObject().put("error", e.message).toString())
+                    }
+                }
+                method == "POST" && path == "/api/test" -> {
+                    val testResult = testDysonConnection(body)
+                    sendJsonResponse(output, 200, testResult.toString())
+                }
+                else -> {
+                    sendResponse(output, 404, "text/plain", "Not Found".toByteArray())
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Request handling failed", e)
+        } finally {
+            runCatching { socket.close() }
+        }
+    }
+
+    private fun testDysonConnection(jsonBody: String): JSONObject {
+        return try {
+            val req = JSONObject(jsonBody)
+            val ip = req.optString("ip").trim()
+            val serial = req.optString("serial").trim()
+            val rawPwd = req.optString("password").trim()
+            val pt = req.optString("productType").trim().ifBlank { "438" }
+
+            if (ip.isEmpty() || serial.isEmpty()) {
+                return JSONObject().put("success", false).put("error", "IP and Serial number required")
+            }
+
+            val latch = CountDownLatch(1)
+            var responseReading: AqiReading? = null
+            var errorMsg: String? = null
+
+            val asyncClient = MqttAsyncClient("tcp://$ip:1883", "test_${Random.nextInt(1000, 9999)}", MemoryPersistence())
+            val pwd = DysonMqttClient.formatPassword(rawPwd)
+
+            val options = MqttConnectOptions().apply {
+                isCleanSession = true
+                keepAliveInterval = 10
+                connectionTimeout = 5
+                userName = serial
+                password = pwd.toCharArray()
+                mqttVersion = MqttConnectOptions.MQTT_VERSION_3_1_1
+            }
+
+            asyncClient.setCallback(object : MqttCallbackExtended {
+                override fun connectComplete(reconnect: Boolean, serverURI: String?) {
+                    runCatching {
+                        asyncClient.subscribe("#", 0)
+                        val timeStr = DateTimeFormatter.ISO_INSTANT.format(Instant.now())
+                        val payload = JSONObject().apply {
+                            put("msg", "REQUEST-PRODUCT-ENVIRONMENT-CURRENT-SENSOR-DATA")
+                            put("time", timeStr)
+                        }.toString().toByteArray(Charsets.UTF_8)
+                        asyncClient.publish("$pt/$serial/command", MqttMessage(payload))
+                    }
+                }
+
+                override fun messageArrived(topic: String?, message: MqttMessage?) {
+                    val p = message?.payload?.let { String(it, Charsets.UTF_8) } ?: return
+                    val parsed = DysonParser.parsePayload(p, "Test")
+                    if (parsed != null && (parsed.aqi != null || parsed.pm25 != null)) {
+                        responseReading = parsed
+                        latch.countDown()
+                    }
+                }
+
+                override fun connectionLost(cause: Throwable?) {}
+                override fun deliveryComplete(token: IMqttDeliveryToken?) {}
+            })
+
+            asyncClient.connect(options).waitForCompletion(5000L)
+            latch.await(4000L, TimeUnit.MILLISECONDS)
+            runCatching {
+                if (asyncClient.isConnected) asyncClient.disconnectForcibly(500L, 500L)
+                asyncClient.close()
+            }
+
+            val reading = responseReading
+            if (reading != null) {
+                JSONObject().apply {
+                    put("success", true)
+                    put("aqi", reading.aqi ?: -1)
+                    put("pm25", reading.pm25 ?: -1.0)
+                    put("tempC", reading.temperatureC ?: -1.0)
+                    put("message", "Connected successfully! Live AQI: ${reading.aqi ?: "OK"}, PM2.5: ${reading.pm25 ?: "--"} µg/m³")
+                }
+            } else {
+                JSONObject().apply {
+                    put("success", true)
+                    put("message", "Connected to Dyson local broker at $ip:1883! Sent initial poll.")
+                }
+            }
+        } catch (e: Exception) {
+            JSONObject().apply {
+                put("success", false)
+                put("error", e.message ?: "Connection timed out")
+            }
+        }
+    }
+
+    private fun sendJsonResponse(out: OutputStream, code: Int, json: String) {
+        val bytes = json.toByteArray(Charsets.UTF_8)
+        sendResponse(out, code, "application/json; charset=utf-8", bytes)
+    }
+
+    private fun sendHtmlResponse(out: OutputStream, html: String) {
+        val bytes = html.toByteArray(Charsets.UTF_8)
+        sendResponse(out, 200, "text/html; charset=utf-8", bytes)
+    }
+
+    private fun sendResponse(out: OutputStream, code: Int, contentType: String, data: ByteArray) {
+        val statusText = if (code == 200) "OK" else if (code == 404) "Not Found" else "Bad Request"
+        val header = "HTTP/1.1 $code $statusText\r\n" +
+                "Content-Type: $contentType\r\n" +
+                "Content-Length: ${data.size}\r\n" +
+                "Access-Control-Allow-Origin: *\r\n" +
+                "Connection: close\r\n\r\n"
+        out.write(header.toByteArray(Charsets.UTF_8))
+        out.write(data)
+        out.flush()
+    }
+
+    private fun buildConfigHtml(settings: AqiSettings): String {
+        val devices = settings.devices
+        val d1 = devices.getOrElse(0) { DysonDeviceConfig(name = "Living Room") }
+        val d2 = devices.getOrElse(1) { DysonDeviceConfig(name = "Bedroom") }
+        val d3 = devices.getOrElse(2) { DysonDeviceConfig(name = "Office") }
+
+        return """
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Air Quality Screensaver Setup</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background-color: #0b0f17;
+      color: #e2e8f0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      padding: 24px 16px;
+      line-height: 1.5;
+    }
+    .container { max-width: 640px; margin: 0 auto; }
+    h1 { font-size: 24px; font-weight: 700; color: #f8fafc; margin-bottom: 6px; }
+    p.lead { color: #94a3b8; font-size: 14px; margin-bottom: 24px; }
+    .card {
+      background: #151d2c;
+      border: 1px solid #243048;
+      border-radius: 14px;
+      padding: 20px;
+      margin-bottom: 20px;
+    }
+    .card-title {
+      font-size: 16px;
+      font-weight: 600;
+      color: #38bdf8;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+    .field { margin-bottom: 14px; }
+    .field:last-child { margin-bottom: 0; }
+    label { display: block; font-size: 12px; font-weight: 500; color: #94a3b8; margin-bottom: 5px; text-transform: uppercase; letter-spacing: 0.04em; }
+    input[type="text"], input[type="password"], select {
+      width: 100%;
+      background: #0b0f17;
+      border: 1px solid #334155;
+      color: #f8fafc;
+      padding: 10px 12px;
+      border-radius: 8px;
+      font-size: 14px;
+      outline: none;
+      transition: border-color 0.15s;
+    }
+    input:focus, select:focus { border-color: #38bdf8; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    button.btn {
+      background: #0284c7;
+      color: white;
+      border: none;
+      border-radius: 8px;
+      padding: 12px 20px;
+      font-size: 15px;
+      font-weight: 600;
+      cursor: pointer;
+      width: 100%;
+      transition: background 0.15s;
+    }
+    button.btn:hover { background: #0369a1; }
+    button.test-btn {
+      background: #1e293b;
+      color: #94a3b8;
+      border: 1px solid #334155;
+      padding: 7px 12px;
+      font-size: 12px;
+      border-radius: 6px;
+      cursor: pointer;
+      margin-top: 8px;
+    }
+    button.test-btn:hover { background: #334155; color: #f8fafc; }
+    .test-result { font-size: 12px; margin-top: 6px; }
+    .success { color: #34d399; }
+    .error { color: #f87171; }
+    .banner {
+      display: none;
+      padding: 12px;
+      border-radius: 8px;
+      margin-bottom: 16px;
+      font-size: 14px;
+      font-weight: 500;
+    }
+    .banner.show { display: block; }
+    .banner.ok { background: #064e3b; color: #6ee7b7; border: 1px solid #059669; }
+    .banner.err { background: #7f1d1d; color: #fca5a5; border: 1px solid #b91c1c; }
+    .hint { font-size: 11px; color: #64748b; margin-top: 4px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Air Quality Screensaver</h1>
+    <p class="lead">Configure your 3 Dyson purifiers and outdoor location to show on the TV screensaver.</p>
+
+    <div id="banner" class="banner"></div>
+
+    <form id="aqiForm">
+      <!-- Outdoor Location -->
+      <div class="card">
+        <div class="card-title">
+          <span>🌍</span> Outdoor Air Quality
+        </div>
+        <div class="field">
+          <label for="outdoorCity">City Name or Region</label>
+          <input type="text" id="outdoorCity" value="${settings.outdoorCity}" placeholder="e.g. Seattle, Bengaluru, London">
+          <div class="hint">Air quality data is fetched automatically via Open-Meteo. Leave blank to auto-detect from TV's IP.</div>
+        </div>
+      </div>
+
+      <!-- Dyson 1 -->
+      <div class="card">
+        <div class="card-title">
+          <span>💨</span> Dyson 1 (${d1.name.ifBlank { "Room 1" }})
+        </div>
+        <div class="grid">
+          <div class="field">
+            <label>Room Name</label>
+            <input type="text" id="d1_name" value="${d1.name}" placeholder="e.g. Living Room">
+          </div>
+          <div class="field">
+            <label>IP Address</label>
+            <input type="text" id="d1_ip" value="${d1.ip}" placeholder="192.168.1.xxx">
+          </div>
+        </div>
+        <div class="grid" style="margin-top: 10px;">
+          <div class="field">
+            <label>Serial Number (Username)</label>
+            <input type="text" id="d1_serial" value="${d1.serial}" placeholder="Found on device sticker">
+          </div>
+          <div class="field">
+            <label>Password / Credentials</label>
+            <input type="password" id="d1_pwd" value="${d1.password}" placeholder="Wi-Fi sticker pwd or token">
+          </div>
+        </div>
+        <button type="button" class="test-btn" onclick="testDevice(1)">Test Connection</button>
+        <div id="d1_res" class="test-result"></div>
+      </div>
+
+      <!-- Dyson 2 -->
+      <div class="card">
+        <div class="card-title">
+          <span>💨</span> Dyson 2 (${d2.name.ifBlank { "Room 2" }})
+        </div>
+        <div class="grid">
+          <div class="field">
+            <label>Room Name</label>
+            <input type="text" id="d2_name" value="${d2.name}" placeholder="e.g. Bedroom">
+          </div>
+          <div class="field">
+            <label>IP Address</label>
+            <input type="text" id="d2_ip" value="${d2.ip}" placeholder="192.168.1.xxx">
+          </div>
+        </div>
+        <div class="grid" style="margin-top: 10px;">
+          <div class="field">
+            <label>Serial Number (Username)</label>
+            <input type="text" id="d2_serial" value="${d2.serial}" placeholder="Found on device sticker">
+          </div>
+          <div class="field">
+            <label>Password / Credentials</label>
+            <input type="password" id="d2_pwd" value="${d2.password}" placeholder="Wi-Fi sticker pwd or token">
+          </div>
+        </div>
+        <button type="button" class="test-btn" onclick="testDevice(2)">Test Connection</button>
+        <div id="d2_res" class="test-result"></div>
+      </div>
+
+      <!-- Dyson 3 -->
+      <div class="card">
+        <div class="card-title">
+          <span>💨</span> Dyson 3 (${d3.name.ifBlank { "Room 3" }})
+        </div>
+        <div class="grid">
+          <div class="field">
+            <label>Room Name</label>
+            <input type="text" id="d3_name" value="${d3.name}" placeholder="e.g. Office">
+          </div>
+          <div class="field">
+            <label>IP Address</label>
+            <input type="text" id="d3_ip" value="${d3.ip}" placeholder="192.168.1.xxx">
+          </div>
+        </div>
+        <div class="grid" style="margin-top: 10px;">
+          <div class="field">
+            <label>Serial Number (Username)</label>
+            <input type="text" id="d3_serial" value="${d3.serial}" placeholder="Found on device sticker">
+          </div>
+          <div class="field">
+            <label>Password / Credentials</label>
+            <input type="password" id="d3_pwd" value="${d3.password}" placeholder="Wi-Fi sticker pwd or token">
+          </div>
+        </div>
+        <button type="button" class="test-btn" onclick="testDevice(3)">Test Connection</button>
+        <div id="d3_res" class="test-result"></div>
+      </div>
+
+      <button type="button" class="btn" onclick="saveConfig()">Save Configuration</button>
+    </form>
+  </div>
+
+  <script>
+    async function testDevice(idx) {
+      const resEl = document.getElementById('d' + idx + '_res');
+      resEl.textContent = 'Connecting to Dyson...';
+      resEl.className = 'test-result';
+      const ip = document.getElementById('d' + idx + '_ip').value.trim();
+      const serial = document.getElementById('d' + idx + '_serial').value.trim();
+      const pwd = document.getElementById('d' + idx + '_pwd').value.trim();
+      try {
+        const resp = await fetch('/api/test', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ip, serial, password: pwd })
+        });
+        const data = await resp.json();
+        if (data.success) {
+          resEl.textContent = '✓ ' + (data.message || 'Connected!');
+          resEl.className = 'test-result success';
+        } else {
+          resEl.textContent = '✗ ' + (data.error || 'Connection failed');
+          resEl.className = 'test-result error';
+        }
+      } catch (e) {
+        resEl.textContent = '✗ Request failed: ' + e.message;
+        resEl.className = 'test-result error';
+      }
+    }
+
+    async function saveConfig() {
+      const banner = document.getElementById('banner');
+      banner.className = 'banner';
+      banner.textContent = 'Saving settings...';
+      banner.style.display = 'block';
+
+      const settings = {
+        overlayEnabled: true,
+        outdoorCity: document.getElementById('outdoorCity').value.trim(),
+        outdoorLat: 0.0,
+        outdoorLon: 0.0,
+        devices: [
+          {
+            name: document.getElementById('d1_name').value.trim() || 'Living Room',
+            ip: document.getElementById('d1_ip').value.trim(),
+            serial: document.getElementById('d1_serial').value.trim(),
+            password: document.getElementById('d1_pwd').value.trim(),
+            enabled: true
+          },
+          {
+            name: document.getElementById('d2_name').value.trim() || 'Bedroom',
+            ip: document.getElementById('d2_ip').value.trim(),
+            serial: document.getElementById('d2_serial').value.trim(),
+            password: document.getElementById('d2_pwd').value.trim(),
+            enabled: true
+          },
+          {
+            name: document.getElementById('d3_name').value.trim() || 'Office',
+            ip: document.getElementById('d3_ip').value.trim(),
+            serial: document.getElementById('d3_serial').value.trim(),
+            password: document.getElementById('d3_pwd').value.trim(),
+            enabled: true
+          }
+        ]
+      };
+
+      try {
+        const resp = await fetch('/api/save', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(settings)
+        });
+        const data = await resp.json();
+        if (data.status === 'ok') {
+          banner.textContent = '✓ Settings saved! TV screensaver is updating...';
+          banner.className = 'banner ok show';
+        } else {
+          banner.textContent = '✗ Error saving: ' + (data.error || 'Unknown error');
+          banner.className = 'banner err show';
+        }
+      } catch (e) {
+        banner.textContent = '✗ Request failed: ' + e.message;
+        banner.className = 'banner err show';
+      }
+    }
+  </script>
+</body>
+</html>
+""".trimIndent()
+    }
+
+    companion object {
+        private const val TAG = "AqiConfigServer"
+    }
+}

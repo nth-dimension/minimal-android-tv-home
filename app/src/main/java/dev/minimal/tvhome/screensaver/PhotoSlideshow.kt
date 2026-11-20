@@ -47,6 +47,7 @@ class PhotoSlideshow(private val context: Context) {
     private var top = second
     private val credit = text(14f, alpha = 0.8f)
     private val status = text(18f, alpha = 0.8f)
+    private val aqiOverlay = AqiOverlayView(context)
     private val clock = TextClock(context).apply {
         setTextColor(Color.WHITE)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 56f)
@@ -67,12 +68,19 @@ class PhotoSlideshow(private val context: Context) {
         )
         addView(clock, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM or Gravity.START).margins(dp(56), dp(40)))
         addView(credit, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM or Gravity.END).margins(dp(56), dp(52)))
+        addView(
+            aqiOverlay,
+            FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.END).apply {
+                setMargins(0, dp(40), dp(56), 0)
+            }
+        )
         addView(status, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
         // Photos use translationZ 0 and 1 to take turns on top; everything else stays above them.
         for (i in 2 until childCount) getChildAt(i).translationZ = 2f
     }
 
     fun start() {
+        aqiOverlay.start()
         if (loop?.isActive == true) return
         loop = scope.launch {
             val start = withContext(Dispatchers.IO) { photos.firstPhoto() }
@@ -93,6 +101,7 @@ class PhotoSlideshow(private val context: Context) {
     }
 
     fun stop() {
+        aqiOverlay.stop()
         loop?.cancel()
         loop = null
         drift?.cancel()
@@ -100,6 +109,7 @@ class PhotoSlideshow(private val context: Context) {
 
     fun release() {
         stop()
+        aqiOverlay.release()
         scope.cancel()
     }
 

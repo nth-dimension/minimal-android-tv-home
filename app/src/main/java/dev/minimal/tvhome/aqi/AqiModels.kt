@@ -1,0 +1,149 @@
+package dev.minimal.tvhome.aqi
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+enum class DeviceConnectionStatus {
+    NotConfigured,
+    Connecting,
+    Connected,
+    Disconnected,
+    Error
+}
+
+enum class AqiLevel(val label: String, val colorRgb: Int, val description: String) {
+    Good("Good", 0xFF10B981.toInt(), "Air quality is satisfactory"),
+    Moderate("Moderate", 0xFFF59E0B.toInt(), "Air quality is acceptable"),
+    UnhealthySensitive("Unhealthy (SG)", 0xFFF97316.toInt(), "Sensitive groups may experience health effects"),
+    Unhealthy("Unhealthy", 0xFFEF4444.toInt(), "Everyone may begin to experience health effects"),
+    VeryUnhealthy("Very Unhealthy", 0xFF8B5CF6.toInt(), "Health alert: serious effects"),
+    Hazardous("Hazardous", 0xFFBE185D.toInt(), "Health warning of emergency conditions"),
+    Unknown("Offline", 0xFF6B7280.toInt(), "No data");
+
+    companion object {
+        fun fromAqi(aqi: Int?): AqiLevel {
+            if (aqi == null || aqi < 0) return Unknown
+            return when {
+                aqi <= 50 -> Good
+                aqi <= 100 -> Moderate
+                aqi <= 150 -> UnhealthySensitive
+                aqi <= 200 -> Unhealthy
+                aqi <= 300 -> VeryUnhealthy
+                else -> Hazardous
+            }
+        }
+    }
+}
+
+data class DysonDeviceConfig(
+    val id: String = java.util.UUID.randomUUID().toString(),
+    val name: String = "",
+    val ip: String = "",
+    val serial: String = "",
+    val password: String = "",
+    val productType: String = "", // e.g. "438", "527", "475" or empty for auto
+    val enabled: Boolean = true
+) {
+    fun isConfigured(): Boolean = ip.isNotBlank() && serial.isNotBlank()
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("name", name)
+        put("ip", ip)
+        put("serial", serial)
+        put("password", password)
+        put("productType", productType)
+        put("enabled", enabled)
+    }
+
+    companion object {
+        fun fromJson(json: JSONObject): DysonDeviceConfig = DysonDeviceConfig(
+            id = json.optString("id", java.util.UUID.randomUUID().toString()),
+            name = json.optString("name", ""),
+            ip = json.optString("ip", ""),
+            serial = json.optString("serial", ""),
+            password = json.optString("password", ""),
+            productType = json.optString("productType", ""),
+            enabled = json.optBoolean("enabled", true)
+        )
+    }
+}
+
+data class AqiSettings(
+    val overlayEnabled: Boolean = true,
+    val outdoorCity: String = "",
+    val outdoorLat: Double = 0.0,
+    val outdoorLon: Double = 0.0,
+    val devices: List<DysonDeviceConfig> = defaultDevices()
+) {
+    fun toJson(): String {
+        val root = JSONObject()
+        root.put("overlayEnabled", overlayEnabled)
+        root.put("outdoorCity", outdoorCity)
+        root.put("outdoorLat", outdoorLat)
+        root.put("outdoorLon", outdoorLon)
+        val array = JSONArray()
+        devices.forEach { array.put(it.toJson()) }
+        root.put("devices", array)
+        return root.toString()
+    }
+
+    companion object {
+        fun defaultDevices(): List<DysonDeviceConfig> = listOf(
+            DysonDeviceConfig(name = "Living Room"),
+            DysonDeviceConfig(name = "Bedroom"),
+            DysonDeviceConfig(name = "Office")
+        )
+
+        fun fromJson(jsonStr: String?): AqiSettings {
+            if (jsonStr.isNullOrBlank()) return defaultSettings()
+            return try {
+                val root = JSONObject(jsonStr)
+                val devicesList = mutableListOf<DysonDeviceConfig>()
+                val array = root.optJSONArray("devices")
+                if (array != null) {
+                    for (i in 0 until array.length()) {
+                        devicesList.add(DysonDeviceConfig.fromJson(array.getJSONObject(i)))
+                    }
+                }
+                while (devicesList.size < 3) {
+                    val defaultNames = listOf("Living Room", "Bedroom", "Office")
+                    val idx = devicesList.size
+                    devicesList.add(DysonDeviceConfig(name = defaultNames.getOrElse(idx) { "Dyson ${idx + 1}" }))
+                }
+                AqiSettings(
+                    overlayEnabled = root.optBoolean("overlayEnabled", true),
+                    outdoorCity = root.optString("outdoorCity", ""),
+                    outdoorLat = root.optDouble("outdoorLat", 0.0),
+                    outdoorLon = root.optDouble("outdoorLon", 0.0),
+                    devices = devicesList
+                )
+            } catch (e: Exception) {
+                defaultSettings()
+            }
+        }
+
+        fun defaultSettings(): AqiSettings = AqiSettings(
+            overlayEnabled = true,
+            outdoorCity = "",
+            outdoorLat = 0.0,
+            outdoorLon = 0.0,
+            devices = defaultDevices()
+        )
+    }
+}
+
+data class AqiReading(
+    val sourceName: String,
+    val aqi: Int?,
+    val pm25: Double? = null,
+    val pm10: Double? = null,
+    val voc: Int? = null,
+    val temperatureC: Double? = null,
+    val humidityPercent: Int? = null,
+    val updatedAt: Long = System.currentTimeMillis(),
+    val status: DeviceConnectionStatus = DeviceConnectionStatus.Disconnected,
+    val statusDetail: String = ""
+) {
+    val level: AqiLevel get() = if (status == DeviceConnectionStatus.Connected) AqiLevel.fromAqi(aqi) else AqiLevel.Unknown
+}

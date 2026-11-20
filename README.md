@@ -18,6 +18,8 @@ Switch between them under **Options**, at the top right of either layout or in a
 
 Either layout can show a **photo background from Unsplash** instead of the solid dark one. See [Unsplash backgrounds](#unsplash-backgrounds).
 
+The screensaver can also display an **Air Quality Overlay** showing live AQI from up to 3 Dyson purifiers on your home network and outdoor AQI in the top-right corner. See [Air Quality Overlay](#air-quality-overlay).
+
 No ads, no recommendations, no analytics. Network use is limited to poster images that your apps put in their Continue watching entries and, if you turn it on, Unsplash photos.
 
 ## Setup
@@ -196,6 +198,39 @@ Some apps, such as JioHotstar, never publish Continue watching rows. For those, 
 - Diagnostics lists everything recorded under *Recorded playbacks*.
 - YouTube is left out of Continue watching altogether: the artwork it reported was often another video's. Nothing is recorded for it, and plays recorded before that were cleared.
 - Apple TV gives its media session no title, so nothing is recorded for it. It doesn't need to be: once you've watched something, Apple TV publishes its own Continue watching rows, with deep links.
+
+## Air Quality Overlay
+
+An overlay in the top-right corner of the screensaver displays live Air Quality Index (AQI) values from up to 3 Dyson purifiers on your home network alongside outdoor air quality. This lets you immediately check how your purifiers are performing across different rooms compared to outside.
+
+- **Indoor Dysons**: The TV connects directly over your local Wi-Fi to each Dyson purifier's built-in local MQTT broker on port 1883 (`tcp://<dyson-ip>:1883`). Continuous monitoring data (PM2.5, PM10, VOC, Temperature, and Humidity) is read directly from each device.
+- **EPA AQI Calculation**: Particulate readings are converted into standard US EPA AQI values (0–500) and color-coded (Green for Good, Yellow for Moderate, Orange for Sensitive Groups, Red for Unhealthy, Purple for Very Unhealthy, Maroon for Hazardous).
+- **Outdoor AQI**: Retrieved automatically via Open-Meteo's open Air Quality API using your city or auto-detected IP geolocation.
+- **OLED Protection**: Subtle micro-drift shifts the overlay position every 2 minutes to protect against OLED burn-in.
+
+### Configuring Devices
+
+Entering IP addresses, serial numbers, and passwords with a TV remote is tedious. Minimal Home provides three simple ways to configure:
+
+1. **Web Setup (Recommended)**:
+   Open `http://<tv-ip>:8080` in any browser on your phone or computer on the same Wi-Fi network.
+   - Enter your outdoor city (or leave blank to auto-detect).
+   - Enter each Dyson's room name, local IP, serial number (on the device sticker), and password (the Wi-Fi sticker password or cloud token).
+   - Click **Test Connection** to test the live connection to each purifier and verify sensor telemetry before saving.
+   - Click **Save Configuration** to update the TV immediately.
+
+2. **In-app under Options**:
+   Open **Options** → **Air Quality Overlay** to toggle the overlay on/off, view connection status, and see your TV's setup URL. Use **Preview screensaver** to preview the overlay live on the TV.
+
+3. **ADB Command**:
+   ```bash
+   adb shell am broadcast -a dev.minimal.tvhome.SET_AQI_CONFIG \
+     --es outdoor_city "Seattle" \
+     --es dyson1 "Living Room,192.168.1.101,NN2-US-KKA1234A,password" \
+     --es dyson2 "Bedroom,192.168.1.102,VS8-US-KKB5678B,password" \
+     --es dyson3 "Office,192.168.1.103,PH04-US-KKC9012C,password"
+   ```
+   Or push a JSON config file to `/sdcard/Download/dyson_config.json`.
 
 ## Known risks
 

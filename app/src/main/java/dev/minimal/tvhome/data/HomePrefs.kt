@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import dev.minimal.tvhome.aqi.AqiSettings
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -26,6 +27,7 @@ class HomePrefs(private val context: Context) {
     private val legacyTopicKey = stringPreferencesKey("wallpaper_topic")
     private val intervalKey = stringPreferencesKey("wallpaper_interval")
     private val askedTvListingsKey = booleanPreferencesKey("asked_tv_listings")
+    private val aqiSettingsKey = stringPreferencesKey("aqi_settings")
 
     // A damaged preferences file must not take the home screen down: read defaults instead.
     private val data: Flow<Preferences> = context.homeDataStore.data.catch { e ->
@@ -50,6 +52,14 @@ class HomePrefs(private val context: Context) {
         }.distinctUntilChanged()
 
     val askedTvListings: Flow<Boolean> = data.map { it[askedTvListingsKey] ?: false }
+
+    val aqiSettings: Flow<AqiSettings> = data.map {
+        AqiSettings.fromJson(it[aqiSettingsKey])
+    }.distinctUntilChanged()
+
+    suspend fun setAqiSettings(settings: AqiSettings) {
+        edit { it[aqiSettingsKey] = settings.toJson() }
+    }
 
     suspend fun markTvListingsAsked() {
         edit { it[askedTvListingsKey] = true }

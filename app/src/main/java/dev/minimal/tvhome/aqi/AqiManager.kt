@@ -1,0 +1,207 @@
+package dev.minimal.tvhome.aqi
+
+import android.content.Context
+import android.os.Environment
+import android.util.Log
+import dev.minimal.tvhome.data.HomePrefs
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.io.File
+
+/**
+ * Singleton orchestrator for indoor Dyson monitoring and outdoor air quality.
+ * Coordinates 3 Dyson MQTT clients, outdoor Open-Meteo polling, and local web config.
+ */
+class AqiManager private constructor(private val context: Context) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val prefs = HomePrefs(context)
+    private val outdoorClient = OutdoorAqiClient()
+
+    private val _readings = MutableStateFlow<List<AqiReading>>(emptyList())
+    val readings: StateFlow<List<AqiReading>> = _readings.asStateFlow()
+
+    private val dysonClients = mutableListOf<DysonMqttClient>()
+    private var outdoorJob: Job? = null
+    private var monitorJob: Job? = null
+    private var currentSettings: AqiSettings = AqiSettings.defaultSettings()
+    private var isStarted = false
+
+    val configServer: AqiConfigServer = AqiConfigServer(
+        getCurrentSettings = { currentSettings },
+        saveSettings = { newSettings -> updateSettings(newSettings) },
+        getCurrentReadings = { _readings.value }
+    )
+
+    init {
+        // Start web configuration server
+        configServer.start()
+
+        // Check for adb pushed config file on storage
+        importStorageConfigIfPresent()
+
+        // Observe settings changes
+        scope.launch {
+            prefs.aqiSettings.collectLatest { settings ->
+                currentSettings = settings
+                if (isStarted) {
+                    restartMonitoring()
+                }
+            }
+        }
+    }
+
+    fun start() {
+        if (isStarted) return
+        isStarted = true
+        restartMonitoring()
+    }
+
+    fun stop() {
+        isStarted = false
+        monitorJob?.cancel()
+        monitorJob = null
+        outdoorJob?.cancel()
+        outdoorJob = null
+        for (client in dysonClients) {
+            client.stop()
+        }
+    }
+
+    fun release() {
+        stop()
+        for (client in dysonClients) {
+            client.release()
+        }
+        dysonClients.clear()
+        configServer.release()
+        scope.cancel()
+    }
+
+    suspend fun updateSettings(newSettings: AqiSettings) {
+        prefs.setAqiSettings(newSettings)
+    }
+
+    private fun restartMonitoring() {
+        monitorJob?.cancel()
+        outdoorJob?.cancel()
+        for (client in dysonClients) {
+            client.stop()
+        }
+        dysonClients.clear()
+
+        if (!currentSettings.overlayEnabled) {
+            _readings.value = emptyList()
+            return
+        }
+
+        // Setup clients for up to 3 Dyson devices
+        val devices = currentSettings.devices.take(3)
+        for (dev in devices) {
+            val client = DysonMqttClient(dev)
+            dysonClients.add(client)
+            client.start()
+        }
+
+        // Start outdoor polling loop (every 15 minutes)
+        outdoorJob = scope.launch {
+            while (isActive && isStarted) {
+                outdoorClient.fetch(
+                    city = currentSettings.outdoorCity,
+                    lat = currentSettings.outdoorLat,
+                    lon = currentSettings.outdoorLon
+                )
+                combineReadings()
+                delay(15 * 60 * 1000L)
+            }
+        }
+
+        // Combine readings continuously
+        monitorJob = scope.launch {
+            while (isActive && isStarted) {
+                combineReadings()
+                delay(2_000L)
+            }
+        }
+    }
+
+    private suspend fun combineReadings() {
+        val list = mutableListOf<AqiReading>()
+
+        // 1. Dyson indoor devices
+        for (client in dysonClients) {
+            list.add(client.reading.value)
+        }
+
+        // 2. Outdoor
+        val outdoor = outdoorClient.fetch(
+            city = currentSettings.outdoorCity,
+            lat = currentSettings.outdoorLat,
+            lon = currentSettings.outdoorLon
+        )
+        if (outdoor != null) {
+            list.add(outdoor)
+        } else {
+            list.add(
+                AqiReading(
+                    sourceName = currentSettings.outdoorCity.ifBlank { "Outdoors" },
+                    aqi = null,
+                    status = DeviceConnectionStatus.Connecting,
+                    statusDetail = "Loading outdoor AQI…"
+                )
+            )
+        }
+
+        _readings.value = list
+    }
+
+    private fun importStorageConfigIfPresent() {
+        scope.launch {
+            try {
+                val candidateDirs = listOf(
+                    context.getExternalFilesDir(null),
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                    Environment.getExternalStorageDirectory()
+                )
+                for (dir in candidateDirs) {
+                    if (dir == null) continue
+                    val file = File(dir, "dyson_config.json")
+                    if (file.exists() && file.canRead()) {
+                        val text = file.readText().trim()
+                        if (text.isNotEmpty()) {
+                            val parsed = AqiSettings.fromJson(text)
+                            updateSettings(parsed)
+                            Log.i(TAG, "Imported AQI configuration from ${file.absolutePath}")
+                            break
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to read storage config: ${e.message}")
+            }
+        }
+    }
+
+    companion object {
+        private const val TAG = "AqiManager"
+
+        @Volatile
+        private var instance: AqiManager? = null
+
+        fun getInstance(context: Context): AqiManager {
+            return instance ?: synchronized(this) {
+                instance ?: AqiManager(context.applicationContext).also { instance = it }
+            }
+        }
+    }
+}
