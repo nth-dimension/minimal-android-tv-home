@@ -35,7 +35,13 @@ class AqiManager private constructor(private val context: Context) {
     private val dysonClients = mutableListOf<DysonMqttClient>()
     private var outdoorJob: Job? = null
     private var monitorJob: Job? = null
-    private var currentSettings: AqiSettings = AqiSettings.defaultSettings()
+    @Volatile private var currentSettings: AqiSettings = AqiSettings.defaultSettings()
+
+    /** The settings in use; the screensaver reads the layout from here. */
+    val settings: AqiSettings get() = currentSettings
+    private val _layout = MutableStateFlow(AqiLayout.Carousel)
+    /** The overlay redraws when this changes. */
+    val layout: StateFlow<AqiLayout> = _layout.asStateFlow()
     private var isStarted = false
 
     val configServer: AqiConfigServer = AqiConfigServer(
@@ -56,11 +62,13 @@ class AqiManager private constructor(private val context: Context) {
         scope.launch {
             prefs.aqiSettings.collectLatest { settings ->
                 // A Dyson found at a new address is saved without reconnecting: its client already uses it.
+                // A layout change only affects drawing, so it doesn't reconnect either.
                 val onlyIpsCaughtUp = settings.withoutIps() == currentSettings.withoutIps() &&
                     settings.devices.take(3).all { dev ->
                         dysonClients.find { it.config.id == dev.id }?.currentIp == dev.ip.trim()
                     }
                 currentSettings = settings
+                _layout.value = settings.layout
                 if (isStarted && !onlyIpsCaughtUp) {
                     restartMonitoring()
                 }
@@ -102,7 +110,7 @@ class AqiManager private constructor(private val context: Context) {
         prefs.setAqiSettings(newSettings)
     }
 
-    private fun AqiSettings.withoutIps() = copy(devices = devices.map { it.copy(ip = "") })
+    private fun AqiSettings.withoutIps() = copy(layout = AqiLayout.Carousel, devices = devices.map { it.copy(ip = "") })
 
     /** Keeps the setup page showing where the Dyson is now. */
     private fun saveDysonIp(deviceId: String, ip: String) {

@@ -10,8 +10,11 @@ import android.view.View
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.TableLayout
+import android.widget.TableRow
 import android.widget.TextView
 import dev.minimal.tvhome.aqi.AqiCalculator
+import dev.minimal.tvhome.aqi.AqiLayout
 import dev.minimal.tvhome.aqi.AqiLevel
 import dev.minimal.tvhome.aqi.AqiManager
 import dev.minimal.tvhome.aqi.AqiReading
@@ -76,6 +79,7 @@ class AqiOverlayView(context: Context) : FrameLayout(context) {
         startRotation()
         if (observeJob?.isActive == true) return
         observeJob = scope.launch {
+            launch { aqiManager.layout.collect { if (readings.isNotEmpty()) { container.alpha = 1f; render() } } }
             aqiManager.readings.collect { updateReadings(it) }
         }
     }
@@ -153,7 +157,7 @@ class AqiOverlayView(context: Context) : FrameLayout(context) {
         rotateJob = scope.launch {
             while (isActive) {
                 delay(ROTATE_MS)
-                if (readings.size < 2) continue
+                if (readings.size < 2 || aqiManager.settings.layout != AqiLayout.Carousel) continue
                 container.animate().alpha(0f).setDuration(FADE_MS).withEndAction {
                     index = (index + 1) % readings.size.coerceAtLeast(1)
                     render()
@@ -163,8 +167,62 @@ class AqiOverlayView(context: Context) : FrameLayout(context) {
         }
     }
 
-    /** Redraws the card for the current source; readings refresh every 2 s without moving on. */
     private fun render() {
+        if (aqiManager.settings.layout == AqiLayout.Single) renderAll() else renderCard()
+    }
+
+    /**
+     * Single widget: every source in one table. A column per source (name over its PM2.5, PM10
+     * and AQI, centred), with the row labels right-aligned on the left.
+     */
+    private fun renderAll() {
+        container.removeAllViews()
+        val table = TableLayout(context)
+        fun cell(text: String, sp: Float, color: Int, bold: Boolean = false, gravity: Int = Gravity.CENTER_HORIZONTAL) =
+            TextView(context).apply {
+                this.text = text
+                setTextColor(color)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, sp * SCALE)
+                if (bold) typeface = Typeface.DEFAULT_BOLD
+                includeFontPadding = false
+                maxLines = 1
+                this.gravity = gravity
+                setPadding(bx(8), bx(2), bx(8), bx(2))
+                shadow()
+            }
+        val labelColor = 0xCCFFFFFF.toInt()
+        table.addView(TableRow(context).apply {
+            addView(cell("", 11f, labelColor))
+            readings.forEach { addView(cell(it.sourceName, 13f, Color.WHITE, bold = true)) }
+        })
+        fun isLive(r: AqiReading) = r.status == DeviceConnectionStatus.Connected && r.aqi != null
+        fun pmRow(label: String, pick: (AqiReading) -> Double?, toAqi: (Double) -> Int) = TableRow(context).apply {
+            addView(cell(label, 11f, labelColor, gravity = Gravity.END))
+            readings.forEach { r ->
+                val v = pick(r)?.takeIf { isLive(r) }
+                addView(cell(v?.let { "${it.roundToInt()}" } ?: "--", 11f,
+                    v?.let { AqiLevel.fromAqi(toAqi(it)).textColorRgb } ?: Color.WHITE))
+            }
+        }
+        table.addView(pmRow("PM2.5", { it.pm25 }, AqiCalculator::pm25ToAqi))
+        table.addView(pmRow("PM10", { it.pm10 }, AqiCalculator::pm10ToAqi))
+        table.addView(TableRow(context).apply {
+            setPadding(0, bx(3), 0, 0)
+            addView(cell("AQI", 11f, labelColor, gravity = Gravity.END or Gravity.CENTER_VERTICAL))
+            readings.forEach { r ->
+                val text = when {
+                    isLive(r) -> "${r.aqi}"
+                    r.status == DeviceConnectionStatus.Connecting -> "…"
+                    else -> "--"
+                }
+                addView(cell(text, 15f, if (isLive(r)) r.level.textColorRgb else Color.WHITE, bold = true))
+            }
+        })
+        container.addView(table)
+    }
+
+    /** Carousel: the card for the current source; readings refresh every 2 s without moving on. */
+    private fun renderCard() {
         val reading = readings.getOrNull(index) ?: return
         val live = reading.status == DeviceConnectionStatus.Connected && reading.aqi != null
         container.removeAllViews()

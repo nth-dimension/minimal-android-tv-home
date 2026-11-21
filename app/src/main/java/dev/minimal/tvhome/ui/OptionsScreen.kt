@@ -1,5 +1,6 @@
 package dev.minimal.tvhome.ui
 
+import dev.minimal.tvhome.aqi.AqiLayout
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -179,6 +180,15 @@ fun OptionsScreen(
             }
         }
         if (aqi.overlayEnabled) {
+            item {
+                ChoiceRow {
+                    AqiLayout.entries.forEach { layout ->
+                        ChoiceButton(layout.label, aqi.layout == layout) {
+                            onUpdateAqiSettings(aqi.copy(layout = layout))
+                        }
+                    }
+                }
+            }
             val ip = state.localIpAddress ?: "TV_IP"
             item {
                 Hint(

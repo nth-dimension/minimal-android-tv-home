@@ -79,8 +79,17 @@ data class DysonDeviceConfig(
     }
 }
 
+/** How the screensaver shows the air-quality sources. */
+enum class AqiLayout(val label: String) {
+    /** One source at a time, moving on every 15 seconds. */
+    Carousel("Carousel"),
+    /** Every source side by side in one box. */
+    Single("Single widget"),
+}
+
 data class AqiSettings(
     val overlayEnabled: Boolean = true,
+    val layout: AqiLayout = AqiLayout.Carousel,
     val outdoorCity: String = "",
     val outdoorLat: Double = 0.0,
     val outdoorLon: Double = 0.0,
@@ -91,6 +100,7 @@ data class AqiSettings(
     fun toJson(): String {
         val root = JSONObject()
         root.put("overlayEnabled", overlayEnabled)
+        root.put("layout", layout.name)
         root.put("outdoorCity", outdoorCity)
         root.put("outdoorLat", outdoorLat)
         root.put("outdoorLon", outdoorLon)
@@ -126,6 +136,7 @@ data class AqiSettings(
                 }
                 AqiSettings(
                     overlayEnabled = root.optBoolean("overlayEnabled", true),
+                    layout = AqiLayout.entries.firstOrNull { it.name == root.optString("layout") } ?: AqiLayout.Carousel,
                     outdoorCity = root.optString("outdoorCity", ""),
                     outdoorLat = root.optDouble("outdoorLat", 0.0),
                     outdoorLon = root.optDouble("outdoorLon", 0.0),

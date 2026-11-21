@@ -570,7 +570,9 @@ class AqiConfigServer(
       banner.style.display = 'block';
 
       const settings = {
-        overlayEnabled: true,
+        // Set on the TV (Options); the page keeps them as they are.
+        overlayEnabled: ${settings.overlayEnabled},
+        layout: ${JSONObject.quote(settings.layout.name)},
         outdoorCity: document.getElementById('outdoorCity').value.trim(),
         // Coordinates can only be set over adb or the API; keep them while the city label is unchanged.
         outdoorLat: document.getElementById('outdoorCity').value.trim() === ${JSONObject.quote(settings.outdoorCity.trim())} ? ${settings.outdoorLat} : 0.0,
