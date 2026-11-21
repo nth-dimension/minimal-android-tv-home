@@ -61,6 +61,11 @@ class HomePrefs(private val context: Context) {
         edit { it[aqiSettingsKey] = settings.toJson() }
     }
 
+    /** Read-modify-write in one step, so concurrent updates don't overwrite each other. */
+    suspend fun updateAqiSettings(transform: (AqiSettings) -> AqiSettings) {
+        edit { it[aqiSettingsKey] = transform(AqiSettings.fromJson(it[aqiSettingsKey])).toJson() }
+    }
+
     suspend fun markTvListingsAsked() {
         edit { it[askedTvListingsKey] = true }
     }

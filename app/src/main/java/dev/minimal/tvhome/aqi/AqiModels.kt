@@ -21,6 +21,14 @@ enum class AqiLevel(val label: String, val colorRgb: Int, val description: Strin
     Hazardous("Hazardous", 0xFF9F1239.toInt(), "Health warning of emergency conditions"),
     Unknown("Offline", 0xFF6B7280.toInt(), "No data");
 
+    /** For coloured numbers on the dark overlay: the darkest EPA colours lightened so they stay readable. */
+    val textColorRgb: Int
+        get() = when (this) {
+            VeryUnhealthy -> 0xFFB39DFA.toInt()
+            Hazardous -> 0xFFF0587A.toInt()
+            else -> colorRgb
+        }
+
     companion object {
         fun fromAqi(aqi: Int?): AqiLevel {
             if (aqi == null || aqi < 0) return Unknown
@@ -45,7 +53,8 @@ data class DysonDeviceConfig(
     val productType: String = "", // e.g. "438", "527", "475" or empty for auto
     val enabled: Boolean = true
 ) {
-    fun isConfigured(): Boolean = ip.isNotBlank() && serial.isNotBlank()
+    /** The IP is optional: the Dyson is found on the network by its serial. */
+    fun isConfigured(): Boolean = serial.isNotBlank()
 
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)

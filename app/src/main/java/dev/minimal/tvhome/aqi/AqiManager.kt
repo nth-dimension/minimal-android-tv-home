@@ -26,7 +26,8 @@ import java.io.File
 class AqiManager private constructor(private val context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val prefs = HomePrefs(context)
-    private val outdoorClient = OutdoorAqiClient()
+    private val outdoorClient = OutdoorAqiClient(File(context.cacheDir, "outdoor_iqair.json"))
+    private val discovery = DysonDiscovery(context)
 
     private val _readings = MutableStateFlow<List<AqiReading>>(emptyList())
     val readings: StateFlow<List<AqiReading>> = _readings.asStateFlow()
@@ -40,7 +41,8 @@ class AqiManager private constructor(private val context: Context) {
     val configServer: AqiConfigServer = AqiConfigServer(
         getCurrentSettings = { currentSettings },
         saveSettings = { newSettings -> updateSettings(newSettings) },
-        getCurrentReadings = { _readings.value }
+        getCurrentReadings = { _readings.value },
+        findDysonIp = { serial -> discovery.findIp(serial) }
     )
 
     init {
@@ -53,8 +55,13 @@ class AqiManager private constructor(private val context: Context) {
         // Observe settings changes
         scope.launch {
             prefs.aqiSettings.collectLatest { settings ->
+                // A Dyson found at a new address is saved without reconnecting: its client already uses it.
+                val onlyIpsCaughtUp = settings.withoutIps() == currentSettings.withoutIps() &&
+                    settings.devices.take(3).all { dev ->
+                        dysonClients.find { it.config.id == dev.id }?.currentIp == dev.ip.trim()
+                    }
                 currentSettings = settings
-                if (isStarted) {
+                if (isStarted && !onlyIpsCaughtUp) {
                     restartMonitoring()
                 }
             }
@@ -95,6 +102,17 @@ class AqiManager private constructor(private val context: Context) {
         prefs.setAqiSettings(newSettings)
     }
 
+    private fun AqiSettings.withoutIps() = copy(devices = devices.map { it.copy(ip = "") })
+
+    /** Keeps the setup page showing where the Dyson is now. */
+    private fun saveDysonIp(deviceId: String, ip: String) {
+        scope.launch {
+            prefs.updateAqiSettings { saved ->
+                saved.copy(devices = saved.devices.map { if (it.id == deviceId) it.copy(ip = ip) else it })
+            }
+        }
+    }
+
     private fun restartMonitoring() {
         monitorJob?.cancel()
         outdoorJob?.cancel()
@@ -111,7 +129,11 @@ class AqiManager private constructor(private val context: Context) {
         // Setup clients for up to 3 Dyson devices
         val devices = currentSettings.devices.take(3)
         for (dev in devices) {
-            val client = DysonMqttClient(dev)
+            val client = DysonMqttClient(
+                dev,
+                findIp = { serial -> discovery.findIp(serial) },
+                onIpChanged = { ip -> saveDysonIp(dev.id, ip) }
+            )
             dysonClients.add(client)
             client.start()
         }

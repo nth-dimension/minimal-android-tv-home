@@ -11,6 +11,8 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import dev.minimal.tvhome.aqi.AqiCalculator
+import dev.minimal.tvhome.aqi.AqiLevel
 import dev.minimal.tvhome.aqi.AqiManager
 import dev.minimal.tvhome.aqi.AqiReading
 import dev.minimal.tvhome.aqi.DeviceConnectionStatus
@@ -27,8 +29,8 @@ import kotlin.math.roundToInt
 /**
  * Screensaver overlay: a compact card showing one air-quality source at a time (each Dyson,
  * then outdoors), moving to the next every [ROTATE_MS]. The card stacks the name, PM2.5,
- * PM10 and the overall AQI with a dot in the EPA colour, as shadowed text with no box behind
- * it. Drifts slightly against OLED burn-in.
+ * PM10 and the overall AQI with a dot in the EPA colour, on a translucent rounded box. Drifts
+ * slightly against OLED burn-in.
  *
  * Also feeds [climateLine], indoor and outdoor temperature and humidity, which the
  * screensaver places under its clock.
@@ -54,9 +56,14 @@ class AqiOverlayView(context: Context) : FrameLayout(context) {
     private var index = 0
 
     private val container = LinearLayout(context).apply {
-        // No box: plain text with a shadow, like the clock, so it reads on any photo.
         orientation = LinearLayout.VERTICAL
-        minimumWidth = dp(112)
+        minimumWidth = bx(136)
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = bx(14).toFloat()
+            setColor(BOX_COLOR)
+        }
+        setPadding(bx(14), bx(10), bx(14), bx(10))
     }
 
     init {
@@ -165,18 +172,22 @@ class AqiOverlayView(context: Context) : FrameLayout(context) {
         container.addView(TextView(context).apply {
             text = reading.sourceName
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f * SCALE)
             typeface = Typeface.DEFAULT_BOLD
             includeFontPadding = false
             maxLines = 1
+            gravity = Gravity.CENTER_HORIZONTAL
             shadow()
-        }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { setMargins(0, 0, 0, dp(4)) })
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, 0, 0, bx(4)) })
 
         // The same rows for every source, so the card keeps its shape; "--" where a source has no
         // value (IQAir's free plan gives no PM concentrations).
+        // Each PM number in the colour of its own EPA band, so it shows which one drives the AQI.
         fun value(v: Double?) = if (live && v != null) "${v.roundToInt()}" else "--"
-        container.addView(metricRow("PM2.5", value(reading.pm25)))
-        container.addView(metricRow("PM10", value(reading.pm10)))
+        fun colour(v: Double?, toAqi: (Double) -> Int) =
+            if (live && v != null) AqiLevel.fromAqi(toAqi(v)).textColorRgb else Color.WHITE
+        container.addView(metricRow("PM2.5", value(reading.pm25), valueColor = colour(reading.pm25, AqiCalculator::pm25ToAqi)))
+        container.addView(metricRow("PM10", value(reading.pm10), valueColor = colour(reading.pm10, AqiCalculator::pm10ToAqi)))
 
         val aqiText = when {
             live -> "${reading.aqi}"
@@ -184,48 +195,69 @@ class AqiOverlayView(context: Context) : FrameLayout(context) {
             else -> "--"
         }
         container.addView(
-            metricRow("AQI", aqiText, valueSp = 15f, bold = true, dotColor = if (live) reading.level.colorRgb else 0x66FFFFFF),
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, dp(3), 0, 0) }
+            metricRow(
+                "AQI", aqiText, valueSp = 15f, bold = true,
+                dotColor = if (live) reading.level.colorRgb else 0x66FFFFFF,
+                // The number in its EPA colour too, so the level reads at a glance.
+                valueColor = if (live) reading.level.textColorRgb else Color.WHITE
+            ),
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, bx(3), 0, 0) }
         )
     }
 
-    /** A label on the left and its value on the right; the AQI row leads with a dot in the AQI colour. */
-    private fun metricRow(label: String, value: String, valueSp: Float = 11f, bold: Boolean = false, dotColor: Int? = null): View {
+    /**
+     * The label right-aligned, then its value left-aligned in a fixed-width column, so the
+     * numbers start at the same place on every row. The AQI label has a dot in the AQI colour just before it.
+     */
+    private fun metricRow(
+        label: String,
+        value: String,
+        valueSp: Float = 11f,
+        bold: Boolean = false,
+        dotColor: Int? = null,
+        valueColor: Int = Color.WHITE
+    ): View {
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(1), 0, dp(1))
+            setPadding(0, bx(1), 0, bx(1))
+        }
+        // The label (and the AQI dot) pushed to the right of the space left of the value column.
+        val labelCell = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
         }
         if (dotColor != null) {
-            row.addView(dot(dotColor, 6), LinearLayout.LayoutParams(dp(6), dp(6)).apply { setMargins(0, 0, dp(5), 0) })
+            labelCell.addView(View(context).apply { background = dotDrawable(dotColor, 6) },
+                LinearLayout.LayoutParams(bx(6), bx(6)).apply { setMargins(0, 0, bx(5), 0) })
         }
-        row.addView(TextView(context).apply {
+        labelCell.addView(TextView(context).apply {
             text = label
             setTextColor(0xCCFFFFFF.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f * SCALE)
             includeFontPadding = false
             shadow()
-        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        })
+        row.addView(labelCell, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         row.addView(TextView(context).apply {
             text = value
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, valueSp)
+            setTextColor(valueColor)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, valueSp * SCALE)
             if (bold) typeface = Typeface.DEFAULT_BOLD
             includeFontPadding = false
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
             shadow()
-        }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { setMargins(dp(12), 0, 0, 0) })
+        }, LinearLayout.LayoutParams(bx(VALUE_COLUMN_DP), WRAP_CONTENT).apply { setMargins(bx(10), 0, 0, 0) })
         return row
     }
 
     /** The clock's shadow, so text holds up on bright photos without a box behind it. */
-    private fun TextView.shadow() = setShadowLayer(8f, 0f, 2f, 0xB3000000.toInt())
+    private fun TextView.shadow() = setShadowLayer(8f * SCALE, 0f, 2f * SCALE, 0xB3000000.toInt())
 
-    private fun dot(color: Int, sizeDp: Int) = View(context).apply {
-        background = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(color)
-            setSize(dp(sizeDp), dp(sizeDp))
-        }
+    private fun dotDrawable(color: Int, sizeDp: Int) = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setColor(color)
+        setSize(bx(sizeDp), bx(sizeDp))
     }
 
     /**
@@ -248,7 +280,9 @@ class AqiOverlayView(context: Context) : FrameLayout(context) {
                     2 -> 0f
                     else -> -dp(2).toFloat()
                 }
-                container.animate()
+                // Move the whole overlay, not the box inside it: the overlay is sized to the box,
+                // so shifting the box within it cut off the right-hand digits.
+                this@AqiOverlayView.animate()
                     .translationX(dx)
                     .translationY(dy)
                     .setDuration(3_000L)
@@ -261,8 +295,17 @@ class AqiOverlayView(context: Context) : FrameLayout(context) {
 
     private fun dp(v: Int) = (v * context.resources.displayMetrics.density).toInt()
 
+    /** A size inside the AQI box, scaled by [SCALE]. */
+    private fun bx(v: Int) = (v * SCALE * context.resources.displayMetrics.density).roundToInt().coerceAtLeast(1)
+
     companion object {
         private const val ROTATE_MS = 15_000L
+        /** Near-black at 55% opacity. */
+        private const val BOX_COLOR = 0x8C0C1017.toInt()
+        /** Size of the AQI box (text, spacing, corners) relative to its original design. */
+        private const val SCALE = 0.75f
+        /** Wide enough for a bold three-digit AQI. */
+        private const val VALUE_COLUMN_DP = 36
         private const val FADE_MS = 250L
     }
 }

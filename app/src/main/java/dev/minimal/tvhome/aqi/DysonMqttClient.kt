@@ -32,6 +32,10 @@ import kotlin.random.Random
  */
 class DysonMqttClient(
     val config: DysonDeviceConfig,
+    /** Looks a Dyson up on the network by serial; used when the saved IP doesn't answer. */
+    private val findIp: (suspend (serial: String) -> String?)? = null,
+    /** Called with the new address after a lookup finds the Dyson somewhere else. */
+    private val onIpChanged: ((String) -> Unit)? = null,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 ) {
     private val _reading = MutableStateFlow(
@@ -49,6 +53,10 @@ class DysonMqttClient(
     private var isRunning = false
     private var triedRawPassword = false
     @Volatile private var learnedProductType: String? = null
+
+    /** The address in use: the saved one until a lookup finds the Dyson elsewhere. */
+    @Volatile var currentIp: String = config.ip.trim()
+        private set
 
     fun start() {
         if (!config.isConfigured() || !config.enabled) {
@@ -87,17 +95,31 @@ class DysonMqttClient(
                         sourceName = config.name.ifBlank { "Dyson" },
                         status = DeviceConnectionStatus.Connecting
                     )
+                    if (currentIp.isBlank() && !rediscover()) {
+                        throw IllegalStateException("Dyson ${config.serial.trim()} not found on the network")
+                    }
                     connectInternal()
+                    // stop() may have run while the connect was blocking; don't leave a connection behind.
+                    if (!isRunning) {
+                        disconnectClient()
+                        break
+                    }
+                    backoffMs = 2_000L
                     // While connected, keep monitoring
                     while (isActive && isRunning && client?.isConnected == true) {
                         delay(5_000L)
                     }
                 } catch (e: Exception) {
-                    Log.w(TAG, "Dyson (${config.name} at ${config.ip}) connection failed: ${e.message}")
+                    Log.w(TAG, "Dyson (${config.name} at $currentIp) connection failed: ${e.message}")
                     _reading.value = _reading.value.copy(
                         status = DeviceConnectionStatus.Error,
                         statusDetail = e.message ?: "Connection error"
                     )
+                    // A wrong password won't be fixed by a new address; anything else may mean the IP moved.
+                    if (!isAuthFailure(e) && isRunning && rediscover()) {
+                        backoffMs = 2_000L
+                        continue
+                    }
                 }
                 if (!isRunning) break
                 delay(backoffMs)
@@ -106,8 +128,23 @@ class DysonMqttClient(
         }
     }
 
+    /** Looks the Dyson up by serial; true if it was found at a different address. */
+    private suspend fun rediscover(): Boolean {
+        val lookup = findIp ?: return false
+        val found = runCatching { lookup(config.serial) }.getOrNull()?.trim()
+        if (found.isNullOrBlank() || found == currentIp) return false
+        Log.i(TAG, "Dyson ${config.name} moved from ${currentIp.ifBlank { "(no IP)" }} to $found")
+        currentIp = found
+        onIpChanged?.invoke(found)
+        return true
+    }
+
+    private fun isAuthFailure(e: Exception): Boolean =
+        e is MqttException && (e.reasonCode == MqttException.REASON_CODE_FAILED_AUTHENTICATION.toInt() ||
+            e.reasonCode == MqttException.REASON_CODE_NOT_AUTHORIZED.toInt())
+
     private fun connectInternal() {
-        val serverUri = "tcp://${config.ip}:1883"
+        val serverUri = "tcp://$currentIp:1883"
         val clientId = "tv_${config.serial.takeLast(4)}_${Random.nextInt(1000, 9999)}"
         disconnectClient()
 
@@ -129,7 +166,7 @@ class DysonMqttClient(
 
         asyncClient.setCallback(object : MqttCallbackExtended {
             override fun connectComplete(reconnect: Boolean, serverURI: String?) {
-                Log.i(TAG, "Connected to Dyson at ${config.ip} ($serverUri)")
+                Log.i(TAG, "Connected to Dyson ${config.name} at $currentIp")
                 _reading.value = _reading.value.copy(status = DeviceConnectionStatus.Connected)
                 subscribeToTopics(asyncClient)
                 requestSensorData(asyncClient)
@@ -137,7 +174,7 @@ class DysonMqttClient(
             }
 
             override fun connectionLost(cause: Throwable?) {
-                Log.w(TAG, "Connection lost to Dyson at ${config.ip}: ${cause?.message}")
+                Log.w(TAG, "Connection lost to Dyson at $currentIp: ${cause?.message}")
                 _reading.value = _reading.value.copy(
                     status = DeviceConnectionStatus.Disconnected,
                     statusDetail = cause?.message ?: "Disconnected"

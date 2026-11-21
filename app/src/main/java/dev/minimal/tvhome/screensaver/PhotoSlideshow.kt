@@ -67,13 +67,6 @@ class PhotoSlideshow(private val context: Context) {
             },
             FrameLayout.LayoutParams(MATCH_PARENT, dp(220), Gravity.BOTTOM),
         )
-        // And a lighter fade at the top for the air-quality block, which has no box of its own.
-        addView(
-            View(context).apply {
-                background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0x66000000, 0x00000000))
-            },
-            FrameLayout.LayoutParams(MATCH_PARENT, dp(200), Gravity.TOP),
-        )
         addView(
             LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL

@@ -203,14 +203,15 @@ Some apps, such as JioHotstar, never publish Continue watching rows. For those, 
 
 The screensaver shows live air quality from up to 3 Dyson purifiers on your home network and outdoors.
 
-- **Top right**: one source at a time, moving to the next every 15 seconds: its name, PM2.5 and PM10 in µg/m³, and the overall AQI with a dot in the AQI colour. It's shadowed text over a light fade at the top of the photo, with no box.
+- **Top right**: one source at a time, moving to the next every 15 seconds, on a small translucent box: its name, PM2.5 and PM10 in µg/m³, and the overall AQI with a dot. Each number is coloured by its own EPA category, so you can see whether PM2.5 or PM10 drives the AQI.
 - **Under the clock**: indoor and outdoor temperature and humidity, in two columns. Indoor comes from the Dysons that have those sensors (averaged if several); outdoor from Open-Meteo's weather model.
 
 Dysons are polled every 60 seconds; outdoor data is fetched every 15 minutes.
 
-- **Indoor Dysons**: The TV connects over your Wi-Fi to each purifier's local MQTT broker (`tcp://<dyson-ip>:1883`) and reads PM2.5 and PM10 (`p25r`/`p10r`, the values the MyDyson app shows). Nothing goes through Dyson's cloud.
-- **AQI scale**: US EPA AQI (0–500) with the PM2.5 breakpoints revised in 2024, the scale IQAir and AQI.in show, taken from the worse of PM2.5 and PM10 and applied to the live reading. Dot colours follow the EPA categories: green Good, yellow Moderate, orange Unhealthy for sensitive groups, red Unhealthy, purple Very unhealthy, maroon Hazardous.
-- **Outdoor AQI**: With an IQAir API key (free Community plan, from iqair.com → Dashboard → API), IQAir's AQI for the station nearest your location, named after it; the free plan has no PM concentrations, so those rows show `--`. Without a key, or if IQAir fails, PM2.5 and PM10 from Open-Meteo's air-quality model put through the same calculation, which is a model estimate. Location is your coordinates, a city name, or the TV's IP. After a failure the TV waits 2 minutes before retrying, so a bad key doesn't burn through IQAir's call limit.
+- **Indoor Dysons**: The TV connects over your Wi-Fi to each purifier's local MQTT broker (`tcp://<dyson-ip>:1883`) and reads PM2.5 and PM10 (`p25r`/`p10r`, the values the MyDyson app shows). Nothing goes through Dyson's cloud. Dysons announce themselves on the network (mDNS `_dyson_mqtt._tcp`, named after the serial), so when the saved IP stops answering the TV looks the purifier up by serial, connects at its new address and saves it. The IP field can be left blank.
+- **AQI scale**: US EPA AQI (0–500) with the PM2.5 breakpoints revised in 2024, the scale IQAir and AQI.in show, taken from the worse of PM2.5 and PM10 and applied to the live reading. Colours follow the EPA categories: green Good, yellow Moderate, orange Unhealthy for sensitive groups, red Unhealthy, purple Very unhealthy, maroon Hazardous.
+- **Outdoor AQI**: With an IQAir API key (free Community plan, from iqair.com → Dashboard → API), IQAir's AQI for the station nearest your location, named after it. The free plan has no PM concentrations, so PM2.5 and PM10 for the same spot come from Open-Meteo's air-quality model (an estimate, so they won't always match IQAir's AQI exactly). If IQAir fails, its last reading stays up for 3 hours; only after that, or without a key, does the AQI come from Open-Meteo's PM2.5 and PM10 put through the same calculation. Location is your coordinates, a city name, or the TV's IP.
+- **IQAir call budget**: The free plan allows 5 calls a minute and 500 a day. The TV calls IQAir once every 15 minutes, one request at a time, and keeps the last reading on disk so a restart (Fire OS stops the app after every screensaver) doesn't spend a call. After a failure it retries in 2 minutes, or 10 if IQAir said the limit was reached. Two TVs use about 190 calls a day.
 - **Outdoor weather**: Always Open-Meteo, even with IQAir: IQAir's own weather readings were well off what Google showed.
 - **OLED protection**: The air-quality block drifts by a few pixels every 2 minutes.
 
@@ -229,7 +230,7 @@ For each machine it prints the serial (the MQTT username), the password, and the
 
 1. **Web setup (recommended)**: Open `http://<tv-ip>:8080` on a phone or computer on the same Wi-Fi. The page runs whenever Minimal Home is open.
    - Enter the outdoor city, or leave it blank to use the TV's IP location, and optionally an IQAir API key.
-   - For each Dyson enter the room name, IP, serial, password and product type.
+   - For each Dyson enter the room name, serial, password and product type. The IP is optional: **Test** finds the purifier by serial and fills it in.
    - **Test Connection** logs in and waits for a live reading; with the product type blank it fills it in when one answers.
    - **Save Configuration** applies it straight away.
 

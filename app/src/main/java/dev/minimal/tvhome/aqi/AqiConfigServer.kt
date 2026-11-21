@@ -8,6 +8,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.eclipse.paho.client.mqttv3.IMqttDeliveryToken
 import org.eclipse.paho.client.mqttv3.MqttAsyncClient
@@ -37,6 +38,7 @@ class AqiConfigServer(
     private val getCurrentSettings: () -> AqiSettings,
     private val saveSettings: suspend (AqiSettings) -> Unit,
     private val getCurrentReadings: () -> List<AqiReading>,
+    private val findDysonIp: suspend (serial: String) -> String? = { null },
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 ) {
     private var serverSocket: ServerSocket? = null
@@ -175,14 +177,20 @@ class AqiConfigServer(
     private fun testDysonConnection(jsonBody: String): JSONObject {
         return try {
             val req = JSONObject(jsonBody)
-            val ip = req.optString("ip").trim()
             val serial = req.optString("serial").trim()
+            if (serial.isEmpty()) {
+                return JSONObject().put("success", false).put("error", "Serial number required")
+            }
+            // Look the Dyson up by serial; fall back to the typed IP if it doesn't announce itself.
+            val typedIp = req.optString("ip").trim()
+            val ip = runBlocking { findDysonIp(serial) } ?: typedIp
             val rawPwd = req.optString("password").trim()
             val pt = req.optString("productType").trim()
             val types = if (pt.isNotBlank()) listOf(pt) else DysonMqttClient.KNOWN_PRODUCT_TYPES
 
-            if (ip.isEmpty() || serial.isEmpty()) {
-                return JSONObject().put("success", false).put("error", "IP and Serial number required")
+            if (ip.isEmpty()) {
+                return JSONObject().put("success", false)
+                    .put("error", "Dyson $serial not found on the network. Check the serial, or enter its IP.")
             }
 
             val latch = CountDownLatch(1)
@@ -245,6 +253,7 @@ class AqiConfigServer(
             if (reading != null) {
                 JSONObject().apply {
                     put("success", true)
+                    put("ip", ip)
                     put("aqi", reading.aqi ?: -1)
                     put("pm25", reading.pm25 ?: -1.0)
                     put("tempC", reading.temperatureC ?: -1.0)
@@ -424,8 +433,8 @@ class AqiConfigServer(
             <input type="text" id="d1_name" value="${d1.name}" placeholder="e.g. Living Room">
           </div>
           <div class="field">
-            <label>IP Address</label>
-            <input type="text" id="d1_ip" value="${d1.ip}" placeholder="192.168.1.xxx">
+            <label>IP Address (found automatically)</label>
+            <input type="text" id="d1_ip" value="${d1.ip}" placeholder="Found by serial">
           </div>
         </div>
         <div class="grid" style="margin-top: 10px;">
@@ -459,8 +468,8 @@ class AqiConfigServer(
             <input type="text" id="d2_name" value="${d2.name}" placeholder="e.g. Bedroom">
           </div>
           <div class="field">
-            <label>IP Address</label>
-            <input type="text" id="d2_ip" value="${d2.ip}" placeholder="192.168.1.xxx">
+            <label>IP Address (found automatically)</label>
+            <input type="text" id="d2_ip" value="${d2.ip}" placeholder="Found by serial">
           </div>
         </div>
         <div class="grid" style="margin-top: 10px;">
@@ -494,8 +503,8 @@ class AqiConfigServer(
             <input type="text" id="d3_name" value="${d3.name}" placeholder="e.g. Office">
           </div>
           <div class="field">
-            <label>IP Address</label>
-            <input type="text" id="d3_ip" value="${d3.ip}" placeholder="192.168.1.xxx">
+            <label>IP Address (found automatically)</label>
+            <input type="text" id="d3_ip" value="${d3.ip}" placeholder="Found by serial">
           </div>
         </div>
         <div class="grid" style="margin-top: 10px;">
@@ -541,6 +550,7 @@ class AqiConfigServer(
         if (data.success) {
           const ptEl = document.getElementById('d' + idx + '_pt');
           if (!ptEl.value.trim() && data.productType) ptEl.value = data.productType;
+          if (data.ip) document.getElementById('d' + idx + '_ip').value = data.ip;
           resEl.textContent = '✓ ' + (data.message || 'Connected!');
           resEl.className = 'test-result success';
         } else {
