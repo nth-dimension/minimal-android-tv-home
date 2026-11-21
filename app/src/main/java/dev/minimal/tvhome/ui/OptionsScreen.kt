@@ -193,7 +193,7 @@ fun OptionsScreen(
             item {
                 Hint(
                     "Shows real-time AQI from your 3 Dyson purifiers and outdoors in the top-right corner. " +
-                    "To easily configure your 3 Dyson devices from your phone or laptop, open: http://$ip:8080"
+                    "To easily configure your 3 Dyson devices from your phone or laptop, open: http://$ip:${state.aqiSetupPort}"
                 )
             }
             item {

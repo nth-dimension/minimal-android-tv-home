@@ -337,7 +337,8 @@ class OutdoorAqiClient(
                 val lat = root.optDouble("latitude")
                 val lon = root.optDouble("longitude")
                 val city = root.optString("cityName", "Outdoors")
-                if (lat != 0.0 && lon != 0.0) {
+                // optDouble gives NaN when a field is missing, and NaN != 0.0, so check the range.
+                if (lat in -90.0..90.0 && lon in -180.0..180.0 && lat != 0.0 && lon != 0.0) {
                     Triple(lat, lon, city)
                 } else null
             } else null

@@ -118,6 +118,22 @@ data class AqiSettings(
             DysonDeviceConfig(name = "Office")
         )
 
+        /**
+         * For input from outside (the setup page, adb, a pushed file): null if it isn't settings
+         * JSON, so a typo is rejected instead of saved as the defaults, wiping every credential.
+         */
+        fun parseStrict(jsonStr: String?): AqiSettings? {
+            if (jsonStr.isNullOrBlank()) return null
+            return try {
+                val root = JSONObject(jsonStr)
+                if (!root.has("devices") || root.optJSONArray("devices") == null) return null
+                fromJson(jsonStr)
+            } catch (e: Exception) {
+                null
+            }
+        }
+
+        /** For what's already saved: anything unreadable falls back to the defaults. */
         fun fromJson(jsonStr: String?): AqiSettings {
             if (jsonStr.isNullOrBlank()) return defaultSettings()
             return try {

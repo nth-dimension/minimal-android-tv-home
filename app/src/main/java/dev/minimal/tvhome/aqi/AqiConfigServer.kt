@@ -18,8 +18,7 @@ import org.eclipse.paho.client.mqttv3.MqttMessage
 import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
+import java.io.InputStream
 import java.io.OutputStream
 import java.net.ServerSocket
 import java.net.Socket
@@ -90,43 +89,32 @@ class AqiConfigServer(
     private suspend fun handleConnection(socket: Socket) = withContext(Dispatchers.IO) {
         try {
             socket.soTimeout = 8_000
-            val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
+            val input = socket.getInputStream()
             val output = socket.getOutputStream()
 
-            val requestLine = reader.readLine() ?: return@withContext
-            val parts = requestLine.split(" ")
+            // Read the head byte by byte up to the blank line, then exactly Content-Length bytes of
+            // body. (Content-Length counts bytes: reading it as characters stalled on "Zürich".)
+            val head = readHead(input) ?: return@withContext
+            val lines = head.split("\r\n")
+            val parts = lines.first().split(" ")
             if (parts.size < 2) return@withContext
             val method = parts[0]
             val path = parts[1]
-
-            // Parse headers
-            val headers = mutableMapOf<String, String>()
-            var contentLength = 0
-            while (true) {
-                val headerLine = reader.readLine() ?: break
-                if (headerLine.isEmpty()) break
-                val colon = headerLine.indexOf(':')
-                if (colon > 0) {
-                    val k = headerLine.substring(0, colon).trim().lowercase()
-                    val v = headerLine.substring(colon + 1).trim()
-                    headers[k] = v
-                    if (k == "content-length") {
-                        contentLength = v.toIntOrNull() ?: 0
-                    }
-                }
+            val contentLength = lines.drop(1)
+                .firstOrNull { it.substringBefore(':').trim().equals("content-length", ignoreCase = true) }
+                ?.substringAfter(':')?.trim()?.toIntOrNull() ?: 0
+            if (contentLength < 0 || contentLength > MAX_BODY_BYTES) {
+                sendResponse(output, 413, "text/plain", "Request too large".toByteArray())
+                return@withContext
             }
-
-            // Parse body if present
-            val body = if (contentLength > 0) {
-                val buf = CharArray(contentLength)
-                var read = 0
-                while (read < contentLength) {
-                    val r = reader.read(buf, read, contentLength - read)
-                    if (r < 0) break
-                    read += r
-                }
-                String(buf, 0, read)
-            } else ""
+            val bodyBytes = ByteArray(contentLength)
+            var read = 0
+            while (read < contentLength) {
+                val r = input.read(bodyBytes, read, contentLength - read)
+                if (r < 0) break
+                read += r
+            }
+            val body = String(bodyBytes, 0, read, Charsets.UTF_8)
 
             when {
                 method == "GET" && (path == "/" || path == "/index.html") -> {
@@ -152,9 +140,13 @@ class AqiConfigServer(
                 }
                 method == "POST" && path == "/api/save" -> {
                     try {
-                        val newSettings = AqiSettings.fromJson(body)
-                        saveSettings(newSettings)
-                        sendJsonResponse(output, 200, JSONObject().put("status", "ok").toString())
+                        val newSettings = AqiSettings.parseStrict(body)
+                        if (newSettings == null) {
+                            sendJsonResponse(output, 400, JSONObject().put("error", "Not valid settings JSON").toString())
+                        } else {
+                            saveSettings(newSettings)
+                            sendJsonResponse(output, 200, JSONObject().put("status", "ok").toString())
+                        }
                     } catch (e: Exception) {
                         sendJsonResponse(output, 400, JSONObject().put("error", e.message).toString())
                     }
@@ -277,6 +269,37 @@ class AqiConfigServer(
         }
     }
 
+    /** The request line and headers, without the blank line; null if the client sent nothing. */
+    private fun readHead(input: InputStream): String? {
+        val buf = java.io.ByteArrayOutputStream()
+        var matched = 0 // how much of \r\n\r\n has been seen
+        while (buf.size() < MAX_HEAD_BYTES) {
+            val b = input.read()
+            if (b < 0) break
+            buf.write(b)
+            matched = when {
+                b == '\r'.code && (matched == 0 || matched == 2) -> matched + 1
+                b == '\n'.code && (matched == 1 || matched == 3) -> matched + 1
+                b == '\r'.code -> 1
+                else -> 0
+            }
+            if (matched == 4) return buf.toString(Charsets.UTF_8.name()).removeSuffix("\r\n\r\n")
+        }
+        return buf.toString(Charsets.UTF_8.name()).takeIf { it.isNotBlank() }
+    }
+
+    /** Escapes a saved value for the setup page's HTML, so a quote in a room name can't break it. */
+    private fun h(value: String): String = buildString {
+        for (c in value) when (c) {
+            '&' -> append("&amp;")
+            '<' -> append("&lt;")
+            '>' -> append("&gt;")
+            '"' -> append("&quot;")
+            '\'' -> append("&#39;")
+            else -> append(c)
+        }
+    }
+
     private fun sendJsonResponse(out: OutputStream, code: Int, json: String) {
         val bytes = json.toByteArray(Charsets.UTF_8)
         sendResponse(out, code, "application/json; charset=utf-8", bytes)
@@ -288,7 +311,7 @@ class AqiConfigServer(
     }
 
     private fun sendResponse(out: OutputStream, code: Int, contentType: String, data: ByteArray) {
-        val statusText = if (code == 200) "OK" else if (code == 404) "Not Found" else "Bad Request"
+        val statusText = when (code) { 200 -> "OK"; 404 -> "Not Found"; 413 -> "Payload Too Large"; else -> "Bad Request" }
         val header = "HTTP/1.1 $code $statusText\r\n" +
                 "Content-Type: $contentType\r\n" +
                 "Content-Length: ${data.size}\r\n" +
@@ -412,12 +435,12 @@ class AqiConfigServer(
         </div>
         <div class="field">
           <label for="outdoorCity">City Name or Region</label>
-          <input type="text" id="outdoorCity" value="${settings.outdoorCity}" placeholder="e.g. Seattle, Bengaluru, London">
+          <input type="text" id="outdoorCity" value="${h(settings.outdoorCity)}" placeholder="e.g. Seattle, Bengaluru, London">
           <div class="hint">Used to find your location. Leave blank to auto-detect from the TV's IP.</div>
         </div>
         <div class="field" style="margin-top: 10px;">
           <label for="iqairKey">IQAir API Key (optional)</label>
-          <input type="text" id="iqairKey" value="${settings.iqairApiKey}" placeholder="Free Community key from iqair.com" autocomplete="off">
+          <input type="text" id="iqairKey" value="${h(settings.iqairApiKey)}" placeholder="Free Community key from iqair.com" autocomplete="off">
           <div class="hint">With a key, outdoor AQI, temperature and humidity come from IQAir's nearest city. Without one, from Open-Meteo's model.</div>
         </div>
       </div>
@@ -425,32 +448,32 @@ class AqiConfigServer(
       <!-- Dyson 1 -->
       <div class="card">
         <div class="card-title">
-          <span>💨</span> Dyson 1 (${d1.name.ifBlank { "Room 1" }})
+          <span>💨</span> Dyson 1 (${h(d1.name.ifBlank { "Room 1" })})
         </div>
         <div class="grid">
           <div class="field">
             <label>Room Name</label>
-            <input type="text" id="d1_name" value="${d1.name}" placeholder="e.g. Living Room">
+            <input type="text" id="d1_name" value="${h(d1.name)}" placeholder="e.g. Living Room">
           </div>
           <div class="field">
             <label>IP Address (found automatically)</label>
-            <input type="text" id="d1_ip" value="${d1.ip}" placeholder="Found by serial">
+            <input type="text" id="d1_ip" value="${h(d1.ip)}" placeholder="Found by serial">
           </div>
         </div>
         <div class="grid" style="margin-top: 10px;">
           <div class="field">
             <label>Serial Number (Username)</label>
-            <input type="text" id="d1_serial" value="${d1.serial}" placeholder="Found on device sticker">
+            <input type="text" id="d1_serial" value="${h(d1.serial)}" placeholder="Found on device sticker">
           </div>
           <div class="field">
             <label>Password / Credentials</label>
-            <input type="password" id="d1_pwd" value="${d1.password}" placeholder="Local credential or Wi-Fi sticker pwd">
+            <input type="password" id="d1_pwd" value="${h(d1.password)}" placeholder="Local credential or Wi-Fi sticker pwd">
           </div>
         </div>
         <div class="grid" style="margin-top: 10px;">
           <div class="field">
             <label>Product Type (MQTT topic)</label>
-            <input type="text" id="d1_pt" value="${d1.productType}" placeholder="e.g. 527K or 897; blank tries all">
+            <input type="text" id="d1_pt" value="${h(d1.productType)}" placeholder="e.g. 527K or 897; blank tries all">
           </div>
         </div>
         <button type="button" class="test-btn" onclick="testDevice(1)">Test Connection</button>
@@ -460,32 +483,32 @@ class AqiConfigServer(
       <!-- Dyson 2 -->
       <div class="card">
         <div class="card-title">
-          <span>💨</span> Dyson 2 (${d2.name.ifBlank { "Room 2" }})
+          <span>💨</span> Dyson 2 (${h(d2.name.ifBlank { "Room 2" })})
         </div>
         <div class="grid">
           <div class="field">
             <label>Room Name</label>
-            <input type="text" id="d2_name" value="${d2.name}" placeholder="e.g. Bedroom">
+            <input type="text" id="d2_name" value="${h(d2.name)}" placeholder="e.g. Bedroom">
           </div>
           <div class="field">
             <label>IP Address (found automatically)</label>
-            <input type="text" id="d2_ip" value="${d2.ip}" placeholder="Found by serial">
+            <input type="text" id="d2_ip" value="${h(d2.ip)}" placeholder="Found by serial">
           </div>
         </div>
         <div class="grid" style="margin-top: 10px;">
           <div class="field">
             <label>Serial Number (Username)</label>
-            <input type="text" id="d2_serial" value="${d2.serial}" placeholder="Found on device sticker">
+            <input type="text" id="d2_serial" value="${h(d2.serial)}" placeholder="Found on device sticker">
           </div>
           <div class="field">
             <label>Password / Credentials</label>
-            <input type="password" id="d2_pwd" value="${d2.password}" placeholder="Local credential or Wi-Fi sticker pwd">
+            <input type="password" id="d2_pwd" value="${h(d2.password)}" placeholder="Local credential or Wi-Fi sticker pwd">
           </div>
         </div>
         <div class="grid" style="margin-top: 10px;">
           <div class="field">
             <label>Product Type (MQTT topic)</label>
-            <input type="text" id="d2_pt" value="${d2.productType}" placeholder="e.g. 527K or 897; blank tries all">
+            <input type="text" id="d2_pt" value="${h(d2.productType)}" placeholder="e.g. 527K or 897; blank tries all">
           </div>
         </div>
         <button type="button" class="test-btn" onclick="testDevice(2)">Test Connection</button>
@@ -495,32 +518,32 @@ class AqiConfigServer(
       <!-- Dyson 3 -->
       <div class="card">
         <div class="card-title">
-          <span>💨</span> Dyson 3 (${d3.name.ifBlank { "Room 3" }})
+          <span>💨</span> Dyson 3 (${h(d3.name.ifBlank { "Room 3" })})
         </div>
         <div class="grid">
           <div class="field">
             <label>Room Name</label>
-            <input type="text" id="d3_name" value="${d3.name}" placeholder="e.g. Office">
+            <input type="text" id="d3_name" value="${h(d3.name)}" placeholder="e.g. Office">
           </div>
           <div class="field">
             <label>IP Address (found automatically)</label>
-            <input type="text" id="d3_ip" value="${d3.ip}" placeholder="Found by serial">
+            <input type="text" id="d3_ip" value="${h(d3.ip)}" placeholder="Found by serial">
           </div>
         </div>
         <div class="grid" style="margin-top: 10px;">
           <div class="field">
             <label>Serial Number (Username)</label>
-            <input type="text" id="d3_serial" value="${d3.serial}" placeholder="Found on device sticker">
+            <input type="text" id="d3_serial" value="${h(d3.serial)}" placeholder="Found on device sticker">
           </div>
           <div class="field">
             <label>Password / Credentials</label>
-            <input type="password" id="d3_pwd" value="${d3.password}" placeholder="Local credential or Wi-Fi sticker pwd">
+            <input type="password" id="d3_pwd" value="${h(d3.password)}" placeholder="Local credential or Wi-Fi sticker pwd">
           </div>
         </div>
         <div class="grid" style="margin-top: 10px;">
           <div class="field">
             <label>Product Type (MQTT topic)</label>
-            <input type="text" id="d3_pt" value="${d3.productType}" placeholder="e.g. 527K or 897; blank tries all">
+            <input type="text" id="d3_pt" value="${h(d3.productType)}" placeholder="e.g. 527K or 897; blank tries all">
           </div>
         </div>
         <button type="button" class="test-btn" onclick="testDevice(3)">Test Connection</button>
@@ -633,5 +656,8 @@ class AqiConfigServer(
 
     companion object {
         private const val TAG = "AqiConfigServer"
+        private const val MAX_HEAD_BYTES = 16 * 1024
+        /** The settings JSON is a few KB; anything far bigger is refused before allocating. */
+        private const val MAX_BODY_BYTES = 64 * 1024
     }
 }

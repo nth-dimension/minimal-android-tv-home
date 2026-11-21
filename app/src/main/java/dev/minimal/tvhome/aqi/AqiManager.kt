@@ -6,6 +6,7 @@ import android.util.Log
 import dev.minimal.tvhome.data.HomePrefs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -24,7 +25,11 @@ import java.io.File
  * Coordinates 3 Dyson MQTT clients, outdoor Open-Meteo polling, and local web config.
  */
 class AqiManager private constructor(private val context: Context) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // Everything that touches the Dyson clients, jobs and settings runs on this one thread, in
+    // turn: start/stop come from the main thread, the settings collector and the 2-second
+    // refresh from here. (Network calls switch to IO themselves and give the thread back.)
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val prefs = HomePrefs(context)
     private val outdoorClient = OutdoorAqiClient(File(context.cacheDir, "outdoor_iqair.json"))
     private val discovery = DysonDiscovery(context)
@@ -77,12 +82,18 @@ class AqiManager private constructor(private val context: Context) {
     }
 
     fun start() {
-        if (isStarted) return
-        isStarted = true
-        restartMonitoring()
+        scope.launch {
+            if (isStarted) return@launch
+            isStarted = true
+            restartMonitoring()
+        }
     }
 
     fun stop() {
+        scope.launch { stopMonitoring() }
+    }
+
+    private fun stopMonitoring() {
         isStarted = false
         monitorJob?.cancel()
         monitorJob = null
@@ -94,13 +105,14 @@ class AqiManager private constructor(private val context: Context) {
     }
 
     fun release() {
-        stop()
-        for (client in dysonClients) {
-            client.release()
-        }
-        dysonClients.clear()
-        configServer.release()
-        scope.cancel()
+        scope.launch {
+            stopMonitoring()
+            for (client in dysonClients) {
+                client.release()
+            }
+            dysonClients.clear()
+            configServer.release()
+        }.invokeOnCompletion { scope.cancel() }
     }
 
     /** The settings as saved, read from storage rather than the in-memory copy, which may not have loaded yet. */
@@ -213,13 +225,20 @@ class AqiManager private constructor(private val context: Context) {
                     if (dir == null) continue
                     val file = File(dir, "dyson_config.json")
                     if (file.exists() && file.canRead()) {
-                        val text = file.readText().trim()
-                        if (text.isNotEmpty()) {
-                            val parsed = AqiSettings.fromJson(text)
-                            updateSettings(parsed)
-                            Log.i(TAG, "Imported AQI configuration from ${file.absolutePath}")
+                        // Import each version of the file once. Fire OS restarts the app after every
+                        // screensaver, and re-importing would undo changes made since on the setup page.
+                        val stamp = "${file.absolutePath}:${file.lastModified()}:${file.length()}"
+                        val importState = context.getSharedPreferences("aqi_import", Context.MODE_PRIVATE)
+                        if (importState.getString("lastImported", null) == stamp) break
+                        val parsed = AqiSettings.parseStrict(file.readText().trim())
+                        if (parsed == null) {
+                            Log.w(TAG, "Ignoring ${file.absolutePath}: not valid AQI settings JSON")
                             break
                         }
+                        updateSettings(parsed)
+                        importState.edit().putString("lastImported", stamp).apply()
+                        Log.i(TAG, "Imported AQI configuration from ${file.absolutePath}")
+                        break
                     }
                 }
             } catch (e: Exception) {

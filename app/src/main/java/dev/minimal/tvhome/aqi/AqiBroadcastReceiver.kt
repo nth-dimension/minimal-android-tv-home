@@ -30,7 +30,11 @@ class AqiBroadcastReceiver : BroadcastReceiver() {
                 val mgr = AqiManager.getInstance(context)
                 val jsonStr = intent.getStringExtra("json")
                 if (!jsonStr.isNullOrBlank()) {
-                    val settings = AqiSettings.fromJson(jsonStr)
+                    val settings = AqiSettings.parseStrict(jsonStr)
+                    if (settings == null) {
+                        Log.w(TAG, "Ignoring the json extra: not valid AQI settings JSON")
+                        return@launch
+                    }
                     mgr.updateSettings(settings)
                     Log.i(TAG, "Updated AQI settings from broadcast JSON")
                     return@launch

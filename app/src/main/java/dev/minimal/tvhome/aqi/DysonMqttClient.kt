@@ -98,10 +98,12 @@ class DysonMqttClient(
                     if (currentIp.isBlank() && !rediscover()) {
                         throw IllegalStateException("Dyson ${config.serial.trim()} not found on the network")
                     }
-                    connectInternal()
-                    // stop() may have run while the connect was blocking; don't leave a connection behind.
+                    val connected = connectInternal()
+                    // stop() may have run while the connect was blocking. It cleared `client` then,
+                    // so close the one this connect made, or it stays connected to the Dyson.
                     if (!isRunning) {
-                        disconnectClient()
+                        closeQuietly(connected)
+                        if (client === connected) client = null
                         break
                     }
                     backoffMs = 2_000L
@@ -143,7 +145,13 @@ class DysonMqttClient(
         e is MqttException && (e.reasonCode == MqttException.REASON_CODE_FAILED_AUTHENTICATION.toInt() ||
             e.reasonCode == MqttException.REASON_CODE_NOT_AUTHORIZED.toInt())
 
-    private fun connectInternal() {
+    private fun closeQuietly(c: MqttAsyncClient) {
+        runCatching { if (c.isConnected) c.disconnectForcibly(1000L, 1000L) }
+        runCatching { c.close() }
+    }
+
+    /** Connects and returns the client it made. */
+    private fun connectInternal(): MqttAsyncClient {
         val serverUri = "tcp://$currentIp:1883"
         val clientId = "tv_${config.serial.takeLast(4)}_${Random.nextInt(1000, 9999)}"
         disconnectClient()
@@ -200,6 +208,7 @@ class DysonMqttClient(
         try {
             val token = asyncClient.connect(options)
             token.waitForCompletion(10_000L)
+            return asyncClient
         } catch (e: MqttException) {
             // If authentication failed and we haven't tried the alternative password form, flip it
             if ((e.reasonCode == MqttException.REASON_CODE_FAILED_AUTHENTICATION.toInt()) && !triedRawPassword) {

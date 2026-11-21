@@ -1,5 +1,7 @@
 package dev.minimal.tvhome
 
+import dev.minimal.tvhome.aqi.AqiManager
+import kotlinx.coroutines.flow.flowOn
 import android.app.Application
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -70,6 +72,8 @@ data class HomeState(
     val unsplashConfigured: Boolean = false,
     val aqiSettings: AqiSettings = AqiSettings.defaultSettings(),
     val localIpAddress: String? = null,
+    /** The AQI setup page's port: 8080, or 8088 if that was taken. */
+    val aqiSetupPort: Int = 8080,
 )
 
 data class WallpaperStatus(
@@ -147,8 +151,12 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 unsplashConfigured = wallpaperRepo.isConfigured,
                 aqiSettings = aqiSettings,
                 localIpAddress = localIp,
+                aqiSetupPort = AqiManager.getInstance(context).configServer.boundPort,
             )
-        }.stateIn(viewModelScope, SharingStarted.Eagerly, HomeState())
+        }
+            // Off the main thread: listing network interfaces for the IP is slow on some TVs.
+            .flowOn(Dispatchers.Default)
+            .stateIn(viewModelScope, SharingStarted.Eagerly, HomeState())
 
     fun updateAqiSettings(settings: AqiSettings) {
         viewModelScope.launch { prefs.setAqiSettings(settings) }
