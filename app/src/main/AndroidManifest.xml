@@ -109,6 +109,18 @@
         <!-- Sleep timer alarms. -->
         <receiver android:name=".data.SleepTimerReceiver" android:exported="false" />
 
+        <!-- Broadcast receiver to configure Dyson and outdoor AQI settings via adb. It carries
+             purifier passwords, so only senders holding DUMP (adb's shell, not apps) may use it. -->
+        <receiver
+            android:name=".aqi.AqiBroadcastReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP"
+            tools:ignore="ProtectedPermissions">
+            <intent-filter>
+                <action android:name="dev.minimal.tvhome.SET_AQI_CONFIG" />
+            </intent-filter>
+        </receiver>
+
         <!-- adb-only commands (shell holds DUMP; apps don't): set or cancel a timer, drop the admin. -->
         <receiver
             android:name=".data.SleepTimerCommands"

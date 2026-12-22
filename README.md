@@ -1,6 +1,6 @@
 # Minimal Home
 
-An ad-free home screen for Google TV, and for Fire TV with some limits (see [Fire TV](#fire-tv)), with two layouts to choose from.
+An ad-free home screen for Google TV, with two layouts to choose from. On Fire TV, use just its Unsplash screensaver and keep Amazon's home screen (see [Fire TV](#fire-tv)).
 
 **Minimal** shows three rows and nothing else:
 
@@ -17,6 +17,8 @@ An ad-free home screen for Google TV, and for Fire TV with some limits (see [Fir
 Switch between them under **Options**, at the top right of either layout or in any app's long-press menu.
 
 Either layout can show a **photo background from Unsplash** instead of the solid dark one. See [Unsplash backgrounds](#unsplash-backgrounds).
+
+The screensaver can also display an **Air Quality Overlay** showing live AQI from up to 3 Dyson purifiers on your home network and outdoor AQI in the top-right corner. See [Air Quality Overlay](#air-quality-overlay).
 
 No ads, no recommendations, no analytics. Network use is limited to poster images that your apps put in their Continue watching entries and, if you turn it on, Unsplash photos.
 
@@ -42,6 +44,25 @@ You need a computer with this repo and the TV on the same network.
 `adb` is found on your PATH or at `~/Library/Android/sdk/platform-tools/adb`. Set `ADB=` to override. The build uses Android Studio's bundled Java if no other is installed.
 
 ## Fire TV
+
+**Recommended: the screensaver only.** Amazon's home screen stays as it is, and the screensaver shows Unsplash photos instead of Amazon's.
+
+```
+scripts/install.sh --screensaver-only
+```
+
+This installs the app and makes it the screensaver, and nothing else: no Home redirect, no accessibility service, no extra permissions. Open Minimal Home from Amazon's app row to pick photo topics under **Options** or preview the screensaver. Fire OS force-stops a screensaver's app each time the screensaver ends, which is harmless when the screensaver is all it does. `scripts/restore.sh --uninstall` puts Amazon's screensaver back and removes the app. Tried on a Fire TV Stick 4K Max, Fire OS 7.7.1.3, on 2026-10-30: the screensaver starts when the stick sits idle (15 minutes there; adb sees it as `contextual_screen_off_timeout`), and any button returns to Amazon's home screen.
+
+For setup, see steps 1 and 2 under [Taking over Home](#taking-over-home-not-recommended) below.
+
+**Fewer ads on Amazon's home screen.** Amazon's home screen has no setting that removes its banner ads and sponsored rows. Turning these off reduces what plays and what's tracked:
+
+- Settings → Preferences → Featured Content: turn off *Allow Video Autoplay* and *Allow Audio Autoplay*.
+- Settings → Preferences → Privacy Settings: turn off *Device Usage Data*, *Collect App Usage Data* and *Interest-based Ads*.
+
+### Taking over Home (not recommended)
+
+This was tried on the stick from 2026-10-22 and rolled back on 2026-10-30, because it didn't hold up in everyday use. The rest of this section describes how it works.
 
 Fire OS is Android underneath, so the same APK runs, but Amazon keeps the Home button for its own launcher and refuses to let that launcher be disabled. Minimal Home gets around it the way Projectivy and *Home on Fire* do: an accessibility service watches for Amazon's home screen coming to the front and opens Minimal Home over it. Nothing on the TV is disabled, so there is nothing to restore.
 
@@ -80,7 +101,7 @@ Stress-tested on a Fire TV Stick 4K Max (AFTKA), Fire OS 7.7.1.3, on 2026-10-22 
 
 **What differs from Google TV.**
 
-- **Screensaver.** Fire TV keeps Amazon's. Fire OS force-stops a screensaver's whole app each time the screensaver ends (it does this to Amazon's own too), and for Minimal Home that would switch the redirect off and drop the sleep timer every time. **Options → Preview screensaver** still works. Moving the screensaver into its own small APK would fix this.
+- **Screensaver.** With the Home takeover, Fire TV keeps Amazon's. Fire OS force-stops a screensaver's whole app each time the screensaver ends (it does this to Amazon's own too), and for Minimal Home that would switch the redirect off and drop the sleep timer every time. **Options → Preview screensaver** still works. Moving the screensaver into its own small APK would fix this. With `--screensaver-only` there's nothing to break, so the screensaver is set.
 - **Continue watching** works the same way. Fire OS 7 has the Android TV provider, and JioHotstar publishes its rows there. Apps that don't are covered by the playbacks Minimal Home records itself (see [Apps that don't publish](#apps-that-dont-publish)), with one gap found so far: **Prime Video on Fire TV gives its media session no title and no length** (seen while a trailer played), so nothing is recorded for it, and its progress stays in the Prime Video app. Netflix has a media session too; whether it carries a title while an episode plays is not yet checked.
 - **Settings** opens Amazon's settings screen. The standard settings intent can't be used: on Fire OS it opens Amazon's home screen on its Settings tab, which the redirect would cover at once. **Long-press Home** still opens Amazon's panel (profiles, apps, sleep, settings).
 - **Apps** also include sideloaded apps that have only a phone-style launcher entry, plus the Appstore and Silk. Fire OS's other phone-style entries are system plumbing and stay hidden, and so does Amazon Shopping, a storefront rather than something to watch.
@@ -178,6 +199,55 @@ Some apps, such as JioHotstar, never publish Continue watching rows. For those, 
 - YouTube is left out of Continue watching altogether: the artwork it reported was often another video's. Nothing is recorded for it, and plays recorded before that were cleared.
 - Apple TV gives its media session no title, so nothing is recorded for it. It doesn't need to be: once you've watched something, Apple TV publishes its own Continue watching rows, with deep links.
 
+## Air Quality Overlay
+
+The screensaver shows live air quality from up to 3 Dyson purifiers on your home network and outdoors.
+
+- **Top right**: one source at a time, moving to the next every 15 seconds, on a small translucent box: its name, PM2.5 and PM10 in µg/m³, and the overall AQI with a dot. Each number is coloured by its own EPA category, so you can see whether PM2.5 or PM10 drives the AQI.
+- **Under the clock**: indoor and outdoor temperature and humidity, in two columns. Indoor comes from the Dysons that have those sensors (averaged if several); outdoor from Open-Meteo's weather model.
+
+Dysons are polled every 60 seconds; outdoor data is fetched every 15 minutes.
+
+- **Indoor Dysons**: The TV connects over your Wi-Fi to each purifier's local MQTT broker (`tcp://<dyson-ip>:1883`) and reads PM2.5 and PM10 (`p25r`/`p10r`, the values the MyDyson app shows). Nothing goes through Dyson's cloud. Dysons announce themselves on the network (mDNS `_dyson_mqtt._tcp`, named after the serial), so when the saved IP stops answering the TV looks the purifier up by serial, connects at its new address and saves it. The IP field can be left blank.
+- **AQI scale**: US EPA AQI (0–500) with the PM2.5 breakpoints revised in 2024, the scale IQAir and AQI.in show, taken from the worse of PM2.5 and PM10 and applied to the live reading. Colours follow the EPA categories: green Good, yellow Moderate, orange Unhealthy for sensitive groups, red Unhealthy, purple Very unhealthy, maroon Hazardous.
+- **Outdoor AQI**: With an IQAir API key (free Community plan, from iqair.com → Dashboard → API), IQAir's AQI for the station nearest your location, named after it. The free plan has no PM concentrations, so PM2.5 and PM10 for the same spot come from Open-Meteo's air-quality model (an estimate, so they won't always match IQAir's AQI exactly). If IQAir fails, its last reading stays up for 3 hours; only after that, or without a key, does the AQI come from Open-Meteo's PM2.5 and PM10 put through the same calculation. Location is your coordinates, a city name, or the TV's IP.
+- **IQAir call budget**: The free plan allows 5 calls a minute and 500 a day. The TV calls IQAir once every 15 minutes, one request at a time, and keeps the last reading on disk so a restart (Fire OS stops the app after every screensaver) doesn't spend a call. After a failure it retries in 2 minutes, or 10 if IQAir said the limit was reached. Two TVs use about 190 calls a day.
+- **Outdoor weather**: Always Open-Meteo, even with IQAir: IQAir's own weather readings were well off what Google showed.
+- **OLED protection**: The air-quality block drifts by a few pixels every 2 minutes.
+
+### Dyson credentials
+
+Newer Dysons (HP07, TP07, SP01 and others) have no Wi-Fi password on the sticker; the MyDyson cloud gives each one a local MQTT password instead. Fetch it once, in a normal terminal, since it asks for your MyDyson password and the code Dyson emails you:
+
+```bash
+pip3 install requests cryptography
+python3 scripts/dyson_credentials.py --country IN
+```
+
+For each machine it prints the serial (the MQTT username), the password, and the **product type**, the MQTT topic prefix such as `527K` (HP07) or `897` (SP01). Dyson's broker refuses wildcard subscriptions, so the TV needs the exact product type; left blank, it tries every known one. Older Link machines use their sticker Wi-Fi password instead.
+
+### Configuring Devices
+
+1. **Web setup (recommended)**: Open `http://<tv-ip>:8080` on a phone or computer on the same Wi-Fi. The page runs whenever Minimal Home is open.
+   - Enter the outdoor city, or leave it blank to use the TV's IP location, and optionally an IQAir API key.
+   - For each Dyson enter the room name, serial, password and product type. The IP is optional: **Test** finds the purifier by serial and fills it in.
+   - **Test Connection** logs in and waits for a live reading; with the product type blank it fills it in when one answers.
+   - **Save Configuration** applies it straight away.
+
+   Each TV keeps its own copy, so set up every TV, or copy one TV's settings to another: `GET /api/config` from one and `POST` it to `/api/save` on the other.
+
+2. **In-app under Options**: **Air Quality Overlay** turns the overlay on or off and shows the setup URL. **Preview screensaver** shows it live.
+
+3. **ADB**: Each `dysonN` is `name,ip,serial,password[,productType]`. Extras you leave out keep their saved values.
+   ```bash
+   adb shell am broadcast -a dev.minimal.tvhome.SET_AQI_CONFIG -n dev.minimal.tvhome/.aqi.AqiBroadcastReceiver \
+     --es outdoor_city "Seattle" \
+     --es dyson1 "Living Room,192.168.1.101,X4B-US-ABC1234A,<password>,527K"
+   ```
+   The receiver only accepts broadcasts from adb's shell (it requires `android.permission.DUMP`), not from other apps. You can also push a whole settings JSON to `/sdcard/Download/dyson_config.json`.
+
+   For a place a city search won't find, such as a sector or suburb, set coordinates with `outdoorLat`/`outdoorLon` through `/api/save`. The web page keeps them as long as you don't change the city name.
+
 ## Known risks
 
 - **Casting.** One report says casting to a Chromecast with Google TV stopped working after a reboot with the stock launcher disabled. On the BRAVIA VH21 used here, casting worked with it disabled. If it fails on yours, run `scripts/restore.sh --reboot`.
@@ -225,6 +295,10 @@ adb shell am broadcast -a dev.minimal.tvhome.SLEEP_TIMER_SET --el seconds 90 -n 
 ```
 
 The release build is signed with your local debug key, which is fine for sideloading onto your own TV.
+
+## Generic Android TV boxes (FLauncher)
+
+`flauncher/` is for a white-label Android TV 14 set (32-bit HiSilicon, Dolphin OS launcher) where Minimal Home wasn't wanted. It builds [FLauncher](https://gitlab.com/etienn01/flauncher) from source without Firebase, with Unsplash wallpapers, and with a few fixes for slow TVs. It also has a health check for that TV, which goes with `debloat/generic-androidtv14-hikeen-applied.txt`. See [flauncher/README.md](flauncher/README.md).
 
 ## WhatsApp TV (separate app, experimental)
 

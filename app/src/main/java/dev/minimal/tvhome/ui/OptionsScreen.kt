@@ -1,5 +1,6 @@
 package dev.minimal.tvhome.ui
 
+import dev.minimal.tvhome.aqi.AqiLayout
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -45,6 +46,7 @@ import dev.minimal.tvhome.data.WallpaperInterval
 import dev.minimal.tvhome.data.WallpaperSettings
 import dev.minimal.tvhome.data.WallpaperTopic
 import dev.minimal.tvhome.data.toggled
+import dev.minimal.tvhome.aqi.AqiSettings
 
 private val OptionShape = RoundedCornerShape(14.dp)
 
@@ -57,6 +59,7 @@ fun OptionsScreen(
     onNewPhoto: () -> Unit,
     onDiagnostics: () -> Unit,
     onPreviewScreensaver: () -> Unit,
+    onUpdateAqiSettings: (AqiSettings) -> Unit = {},
 ) {
     val current = state.style
     val wp = state.wallpaperSettings
@@ -163,6 +166,42 @@ fun OptionsScreen(
             item { TopicPicker(wp, onWallpaperSettings) }
         }
         item { QuietButton("Preview screensaver", onPreviewScreensaver) }
+
+        item { SectionLabel("Air Quality Overlay (Dyson & Outdoors)") }
+        val aqi = state.aqiSettings
+        item {
+            ChoiceRow {
+                ChoiceButton("Show on screensaver", aqi.overlayEnabled) {
+                    onUpdateAqiSettings(aqi.copy(overlayEnabled = true))
+                }
+                ChoiceButton("Off", !aqi.overlayEnabled) {
+                    onUpdateAqiSettings(aqi.copy(overlayEnabled = false))
+                }
+            }
+        }
+        if (aqi.overlayEnabled) {
+            item {
+                ChoiceRow {
+                    AqiLayout.entries.forEach { layout ->
+                        ChoiceButton(layout.label, aqi.layout == layout) {
+                            onUpdateAqiSettings(aqi.copy(layout = layout))
+                        }
+                    }
+                }
+            }
+            val ip = state.localIpAddress ?: "TV_IP"
+            item {
+                Hint(
+                    "Shows real-time AQI from your 3 Dyson purifiers and outdoors in the top-right corner. " +
+                    "To easily configure your 3 Dyson devices from your phone or laptop, open: http://$ip:${state.aqiSetupPort}"
+                )
+            }
+            item {
+                val configuredCount = aqi.devices.count { it.isConfigured() }
+                val outdoorDesc = if (aqi.outdoorCity.isNotBlank()) aqi.outdoorCity else "Auto-detected from IP"
+                SubLabel("Status: $configuredCount of 3 Dysons configured • Outdoors: $outdoorDesc")
+            }
+        }
 
         item { Spacer(Modifier.height(16.dp)) }
         item { QuietButton("Diagnostics", onDiagnostics) }

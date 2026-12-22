@@ -1,5 +1,7 @@
 package dev.minimal.tvhome
 
+import dev.minimal.tvhome.aqi.AqiManager
+import kotlinx.coroutines.flow.flowOn
 import android.app.Application
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -33,6 +35,7 @@ import dev.minimal.tvhome.data.Wallpaper
 import dev.minimal.tvhome.data.WallpaperRepository
 import dev.minimal.tvhome.data.WallpaperRules
 import dev.minimal.tvhome.data.WallpaperSettings
+import dev.minimal.tvhome.aqi.AqiSettings
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
@@ -67,6 +70,10 @@ data class HomeState(
     val wallpaper: Wallpaper? = null,
     val wallpaperStatus: WallpaperStatus = WallpaperStatus(),
     val unsplashConfigured: Boolean = false,
+    val aqiSettings: AqiSettings = AqiSettings.defaultSettings(),
+    val localIpAddress: String? = null,
+    /** The AQI setup page's port: 8080, or 8088 if that was taken. */
+    val aqiSetupPort: Int = 8080,
 )
 
 data class WallpaperStatus(
@@ -108,12 +115,23 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private var watchNextJob: Job? = null
     private var observerRegistered = false
 
+    private val wallpaperCombined = combine(prefs.wallpaperSettings, wallpaperStatus) { settings, status ->
+        settings to status
+    }
+
     val state: StateFlow<HomeState> =
-        combine(snapshot, prefs.favorites, prefs.style, prefs.wallpaperSettings, wallpaperStatus) { s, favs, style, wpSettings, wpStatus ->
+        combine(
+            snapshot,
+            prefs.favorites,
+            prefs.style,
+            wallpaperCombined,
+            prefs.aqiSettings
+        ) { s, favs, style, (wpSettings, wpStatus), aqiSettings ->
             val byPackage = s.appsByPackage
             val recentPackages = s.lastUsed?.let {
                 Ranking.rankRecent(it, byPackage.keys, excluded = setOf(context.packageName))
             }.orEmpty()
+            val localIp = getLocalIp()
             HomeState(
                 loading = s.loading,
                 apps = s.apps,
@@ -131,8 +149,38 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 wallpaper = wpStatus.current.takeIf { wpSettings.mode == BackgroundMode.Unsplash },
                 wallpaperStatus = wpStatus,
                 unsplashConfigured = wallpaperRepo.isConfigured,
+                aqiSettings = aqiSettings,
+                localIpAddress = localIp,
+                aqiSetupPort = AqiManager.getInstance(context).configServer.boundPort,
             )
-        }.stateIn(viewModelScope, SharingStarted.Eagerly, HomeState())
+        }
+            // Off the main thread: listing network interfaces for the IP is slow on some TVs.
+            .flowOn(Dispatchers.Default)
+            .stateIn(viewModelScope, SharingStarted.Eagerly, HomeState())
+
+    fun updateAqiSettings(settings: AqiSettings) {
+        viewModelScope.launch { prefs.setAqiSettings(settings) }
+    }
+
+    private fun getLocalIp(): String? {
+        return try {
+            val interfaces = java.net.NetworkInterface.getNetworkInterfaces() ?: return null
+            for (iface in interfaces.asSequence()) {
+                if (iface.isLoopback || !iface.isUp) continue
+                for (addr in iface.inetAddresses.asSequence()) {
+                    if (!addr.isLoopbackAddress && addr is java.net.Inet4Address) {
+                        val host = addr.hostAddress
+                        if (host != null && !host.startsWith("127.")) {
+                            return host
+                        }
+                    }
+                }
+            }
+            null
+        } catch (e: Exception) {
+            null
+        }
+    }
 
     private val packageReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) = refresh(reloadApps = true)
