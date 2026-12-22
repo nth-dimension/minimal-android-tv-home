@@ -117,8 +117,10 @@ class DysonMqttClient(
                         status = DeviceConnectionStatus.Error,
                         statusDetail = e.message ?: "Connection error"
                     )
-                    // A wrong password won't be fixed by a new address; anything else may mean the IP moved.
-                    if (!isAuthFailure(e) && isRunning && rediscover()) {
+                    // Look the serial up again on any failure, auth included: when DHCP hands the old
+                    // address to another Dyson, it rejects our password ("Not authorized"). A truly
+                    // wrong password finds the same IP, so rediscover() returns false and we back off.
+                    if (isRunning && rediscover()) {
                         backoffMs = 2_000L
                         continue
                     }
@@ -140,10 +142,6 @@ class DysonMqttClient(
         onIpChanged?.invoke(found)
         return true
     }
-
-    private fun isAuthFailure(e: Exception): Boolean =
-        e is MqttException && (e.reasonCode == MqttException.REASON_CODE_FAILED_AUTHENTICATION.toInt() ||
-            e.reasonCode == MqttException.REASON_CODE_NOT_AUTHORIZED.toInt())
 
     private fun closeQuietly(c: MqttAsyncClient) {
         runCatching { if (c.isConnected) c.disconnectForcibly(1000L, 1000L) }
